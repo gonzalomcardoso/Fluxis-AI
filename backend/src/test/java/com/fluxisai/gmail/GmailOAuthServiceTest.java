@@ -221,6 +221,106 @@ class GmailOAuthServiceTest {
         assertThat(connectionCaptor.getValue().accountEmail()).isEqualTo("person@example.test");
         assertThat(connectionCaptor.getValue().accessToken()).isEqualTo("ACCESS-SECRET-123");
         assertThat(connectionCaptor.getValue().refreshToken()).isEqualTo("REFRESH-SECRET-456");
+        assertThat(connectionCaptor.getValue().grantedScopes()).containsExactlyElementsOf(SCOPES);
+    }
+
+    @Test
+    void startAuthorizationRejectsConfigurationMissingGmailMetadata() {
+        GmailOAuthProperties incomplete = new GmailOAuthProperties(
+                "test-client-id",
+                "test-client-secret",
+                "http://localhost/callback",
+                List.of(GmailOAuthScopes.OPENID, GmailOAuthScopes.EMAIL));
+        GmailOAuthService incompleteService = new GmailOAuthService(
+                currentUser,
+                incomplete,
+                authorizationRequests,
+                encryption,
+                googleOAuthClient,
+                connectedAccountService,
+                Clock.fixed(NOW_INSTANT, ZoneOffset.UTC));
+
+        assertThatThrownBy(incompleteService::startAuthorization)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Gmail OAuth scopes are missing required Gmail permissions");
+        verifyNoInteractions(googleOAuthClient, authorizationRequests);
+    }
+
+    @Test
+    void callbackRejectsMissingGmailMetadataWithoutFetchingUserInfoOrConnecting() {
+        String state = "missing-gmail-metadata";
+        mockConsumedRequest(state, SCOPES);
+        when(googleOAuthClient.exchangeAuthorizationCode("auth-code", "verifier"))
+                .thenReturn(tokensWithScopes(List.of(GmailOAuthScopes.OPENID, GmailOAuthScopes.EMAIL)));
+
+        assertThatThrownBy(() -> service.completeAuthorization("auth-code", state))
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessage("Google did not grant required Gmail permissions");
+        verify(googleOAuthClient, never()).fetchUserInfo(anyString());
+        verifyNoInteractions(connectedAccountService);
+    }
+
+    @Test
+    void callbackRejectsMissingOpenidWithoutFetchingUserInfoOrConnecting() {
+        String state = "missing-openid";
+        mockConsumedRequest(state, SCOPES);
+        when(googleOAuthClient.exchangeAuthorizationCode("auth-code", "verifier"))
+                .thenReturn(tokensWithScopes(List.of(
+                        GmailOAuthScopes.EMAIL,
+                        GmailOAuthScopes.GMAIL_METADATA)));
+
+        assertThatThrownBy(() -> service.completeAuthorization("auth-code", state))
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessage("Google did not grant required Gmail permissions");
+        verify(googleOAuthClient, never()).fetchUserInfo(anyString());
+        verifyNoInteractions(connectedAccountService);
+    }
+
+    @Test
+    void callbackRejectsEmptyGrantedScopesWithoutCompletingThemFromTheRequest() {
+        String state = "empty-granted-scopes";
+        mockConsumedRequest(state, SCOPES);
+        when(googleOAuthClient.exchangeAuthorizationCode("auth-code", "verifier"))
+                .thenReturn(tokensWithScopes(List.of()));
+
+        assertThatThrownBy(() -> service.completeAuthorization("auth-code", state))
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessage("Google did not grant required Gmail permissions");
+        verify(googleOAuthClient, never()).fetchUserInfo(anyString());
+        verifyNoInteractions(connectedAccountService);
+    }
+
+    @Test
+    void callbackAcceptsGoogleEmailAliasAndPersistsCanonicalGrantedScopes() {
+        String state = "email-alias";
+        mockConsumedRequest(state, SCOPES);
+        when(googleOAuthClient.exchangeAuthorizationCode("auth-code", "verifier"))
+                .thenReturn(tokensWithScopes(List.of(
+                        GmailOAuthScopes.OPENID,
+                        GmailOAuthScopes.USERINFO_EMAIL,
+                        GmailOAuthScopes.GMAIL_METADATA)));
+        when(googleOAuthClient.fetchUserInfo("access"))
+                .thenReturn(new GoogleUserInfo("google-sub-123", "person@example.test", true));
+        when(connectedAccountService.connectCurrentUser(any()))
+                .thenReturn(connectionResponse());
+
+        service.completeAuthorization("auth-code", state);
+
+        ArgumentCaptor<GoogleAccountConnection> connectionCaptor =
+                ArgumentCaptor.forClass(GoogleAccountConnection.class);
+        verify(connectedAccountService).connectCurrentUser(connectionCaptor.capture());
+        assertThat(connectionCaptor.getValue().grantedScopes()).containsExactlyElementsOf(SCOPES);
+    }
+
+    @Test
+    void callbackRejectsSavedRequestMissingBaselineBeforeExchangingTheCode() {
+        String state = "incomplete-request";
+        mockConsumedRequest(state, List.of(GmailOAuthScopes.OPENID, GmailOAuthScopes.EMAIL));
+
+        assertThatThrownBy(() -> service.completeAuthorization("auth-code", state))
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessage("OAuth authorization request is missing required Gmail permissions");
+        verifyNoInteractions(googleOAuthClient, connectedAccountService);
     }
 
     @Test
@@ -390,6 +490,36 @@ class GmailOAuthServiceTest {
 
     private GoogleOAuthTokens tokens(String accessToken) {
         return new GoogleOAuthTokens(accessToken, "REFRESH-SECRET-456", NOW.plusHours(1), SCOPES, "Bearer");
+    }
+
+    private GoogleOAuthTokens tokensWithScopes(List<String> scopes) {
+        return new GoogleOAuthTokens("access", "refresh", NOW.plusHours(1), scopes, "Bearer");
+    }
+
+    private ConnectedAccountResponse connectionResponse() {
+        return new ConnectedAccountResponse(
+                UUID.randomUUID(),
+                ConnectedAccountProvider.GOOGLE,
+                "google-sub-123",
+                "person@example.test",
+                SCOPES,
+                NOW.plusHours(1),
+                ConnectedAccountStatus.CONNECTED,
+                NOW);
+    }
+
+    private void mockConsumedRequest(String state, List<String> requestedScopes) {
+        String stateHash = hexSha256(state);
+        String aad = "fluxis:gmail-pkce:" + USER_ID + ":" + stateHash;
+        OAuthAuthorizationRequestStore.ConsumedAuthorization request =
+                new OAuthAuthorizationRequestStore.ConsumedAuthorization(
+                        USER_ID,
+                        encryption.encrypt("verifier", aad),
+                        1,
+                        requestedScopes,
+                        NOW.plusMinutes(10));
+        when(authorizationRequests.consume(eq(stateHash), eq(USER_ID), eq(NOW)))
+                .thenReturn(Optional.of(request));
     }
 
     private String hexSha256(String value) {

@@ -11,7 +11,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Owns Gmail connection metadata and keeps OAuth credentials encrypted.
- * HTTP OAuth endpoints are intentionally added in the next integration step.
+ * The HTTP OAuth flow lives in {@link GmailOAuthService} and {@link GmailOAuthController}.
  */
 @Service
 public class ConnectedAccountService {
@@ -36,7 +36,11 @@ public class ConnectedAccountService {
                 .findByUserIdAndProvider(userId, ConnectedAccountProvider.GOOGLE)
                 .orElse(null);
 
-        if (account != null && !account.getProviderAccountId().equals(connection.providerAccountId())) {
+        boolean identityChanged = account != null
+                && !account.getProviderAccountId().equals(connection.providerAccountId());
+        // A different Google identity is accepted only after an explicit
+        // disconnection (REVOKED). CONNECTED and REAUTH_REQUIRED keep rejecting it.
+        if (identityChanged && account.getStatus() != ConnectedAccountStatus.REVOKED) {
             throw new ConflictException("The connected Google account cannot be replaced by a different identity");
         }
 
@@ -45,7 +49,7 @@ public class ConnectedAccountService {
         String encryptedRefreshToken;
         if (connection.refreshToken() != null && !connection.refreshToken().isBlank()) {
             encryptedRefreshToken = encryption.encrypt(connection.refreshToken(), associatedData);
-        } else if (account != null && account.getRefreshTokenEncrypted() != null) {
+        } else if (account != null && !identityChanged && account.getRefreshTokenEncrypted() != null) {
             String previousRefreshToken = encryption.decrypt(
                     account.getRefreshTokenEncrypted(),
                     account.getEncryptionKeyVersion(),
@@ -67,6 +71,9 @@ public class ConnectedAccountService {
                     connection.grantedScopes(),
                     encryption.keyVersion());
         } else {
+            if (identityChanged) {
+                account.replaceRevokedIdentity(connection.providerAccountId());
+            }
             account.updateConnection(
                     connection.accountEmail(),
                     encryptedAccessToken,
@@ -104,6 +111,21 @@ public class ConnectedAccountService {
                 .findByUserIdAndProvider(currentUser.id(), ConnectedAccountProvider.GOOGLE)
                 .ifPresent(account -> {
                     account.revoke();
+                    accounts.save(account);
+                });
+    }
+
+    /**
+     * Not called yet on purpose: Day 17 token refresh will call it when Google
+     * rejects the stored refresh token. It keeps the Google identity, clears
+     * the credentials and leaves the UI showing "Reautorizar Google".
+     */
+    @Transactional
+    public void requireReauthorizationForCurrentUser() {
+        accounts
+                .findByUserIdAndProvider(currentUser.id(), ConnectedAccountProvider.GOOGLE)
+                .ifPresent(account -> {
+                    account.requireReauthorization();
                     accounts.save(account);
                 });
     }

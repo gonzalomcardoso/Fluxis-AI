@@ -59,6 +59,13 @@ class GmailOAuthServiceIT extends PostgreSqlIntegrationTestSupport {
             "openid",
             "email",
             "https://www.googleapis.com/auth/gmail.metadata");
+    private static final List<String> REVOKED_SCOPES = List.of(
+            "openid",
+            "https://www.googleapis.com/auth/userinfo.email");
+    private static final List<String> RECONNECTED_GOOGLE_SCOPES = List.of(
+            "openid",
+            "https://www.googleapis.com/auth/userinfo.email",
+            "https://www.googleapis.com/auth/gmail.metadata");
     private static final String ACCESS_TOKEN = "ACCESS-SECRET-123";
     private static final String REFRESH_TOKEN = "REFRESH-SECRET-456";
 
@@ -165,6 +172,146 @@ class GmailOAuthServiceIT extends PostgreSqlIntegrationTestSupport {
         assertThat(encryptedRefresh).startsWith("v1:").doesNotContain(REFRESH_TOKEN);
         assertThat(encryption.decrypt(encryptedAccess, 1, aad)).isEqualTo(ACCESS_TOKEN);
         assertThat(encryption.decrypt(encryptedRefresh, 1, aad)).isEqualTo(REFRESH_TOKEN);
+        ConnectedAccount account = connectedAccounts
+                .findByUserIdAndProvider(user.getId(), ConnectedAccountProvider.GOOGLE)
+                .orElseThrow();
+        assertThat(account.getGrantedScopes()).containsExactlyElementsOf(SCOPES);
+    }
+
+    @Test
+    void incompleteGrantedScopesConsumeStateAndCreateNoConnection() {
+        String state = startFlow();
+        when(googleOAuthClient.exchangeAuthorizationCode(eq("auth-code"), anyString()))
+                .thenReturn(new GoogleOAuthTokens(
+                        ACCESS_TOKEN,
+                        REFRESH_TOKEN,
+                        OffsetDateTime.now(ZoneOffset.UTC).plusHours(1),
+                        List.of(GmailOAuthScopes.OPENID, GmailOAuthScopes.USERINFO_EMAIL),
+                        "Bearer"));
+
+        assertThatThrownBy(() -> service.completeAuthorization("auth-code", state))
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessage("Google did not grant required Gmail permissions");
+
+        assertThat(consumedAt(state)).isNotNull();
+        assertThat(connectionCount()).isZero();
+        verify(googleOAuthClient, never()).fetchUserInfo(anyString());
+    }
+
+    @Test
+    void reconnectsRevokedGoogleAccountAndRestoresConnectionState() {
+        OffsetDateTime oldConnectedAt = OffsetDateTime.of(2020, 1, 1, 0, 0, 0, 0, ZoneOffset.UTC);
+        OffsetDateTime oldUpdatedAt = OffsetDateTime.of(2020, 1, 2, 0, 0, 0, 0, ZoneOffset.UTC);
+        OffsetDateTime oldRevokedAt = OffsetDateTime.of(2020, 1, 3, 0, 0, 0, 0, ZoneOffset.UTC);
+        ConnectedAccount revokedAccount = connectedAccounts.saveAndFlush(new ConnectedAccount(
+                user.getId(),
+                ConnectedAccountProvider.GOOGLE,
+                "google-sub-123",
+                "person@example.test",
+                "v1:revoked-access-placeholder",
+                "v1:revoked-refresh-placeholder",
+                null,
+                REVOKED_SCOPES,
+                1));
+        jdbcTemplate.update(
+                "UPDATE connected_accounts "
+                        + "SET status = 'REVOKED', access_token_encrypted = NULL, "
+                        + "refresh_token_encrypted = NULL, token_expires_at = NULL, "
+                        + "connected_at = ?, updated_at = ?, revoked_at = ? "
+                        + "WHERE id = ?",
+                oldConnectedAt,
+                oldUpdatedAt,
+                oldRevokedAt,
+                revokedAccount.getId());
+
+        String state = startFlow();
+        when(googleOAuthClient.exchangeAuthorizationCode(eq("auth-code"), anyString()))
+                .thenReturn(new GoogleOAuthTokens(
+                        ACCESS_TOKEN,
+                        REFRESH_TOKEN,
+                        OffsetDateTime.now(ZoneOffset.UTC).plusHours(1),
+                        RECONNECTED_GOOGLE_SCOPES,
+                        "Bearer"));
+        when(googleOAuthClient.fetchUserInfo(ACCESS_TOKEN))
+                .thenReturn(new GoogleUserInfo("google-sub-123", "person@example.test", true));
+
+        service.completeAuthorization("auth-code", state);
+
+        ConnectedAccount reloaded = connectedAccounts
+                .findByUserIdAndProvider(user.getId(), ConnectedAccountProvider.GOOGLE)
+                .orElseThrow();
+
+        assertThat(reloaded.getId()).isEqualTo(revokedAccount.getId());
+        assertThat(reloaded.getStatus()).isEqualTo(ConnectedAccountStatus.CONNECTED);
+        assertThat(reloaded.getRevokedAt()).isNull();
+        assertThat(reloaded.getTokenExpiresAt()).isNotNull();
+        assertThat(reloaded.getAccessTokenEncrypted())
+                .isNotNull()
+                .startsWith("v1:")
+                .doesNotContain(ACCESS_TOKEN);
+        assertThat(reloaded.getRefreshTokenEncrypted())
+                .isNotNull()
+                .startsWith("v1:")
+                .doesNotContain(REFRESH_TOKEN);
+        assertThat(reloaded.getGrantedScopes()).containsExactlyElementsOf(SCOPES);
+        assertThat(reloaded.getConnectedAt()).isAfter(oldConnectedAt);
+        assertThat(reloaded.getUpdatedAt()).isAfter(oldUpdatedAt);
+        assertThat(connectionCount()).isEqualTo(1);
+    }
+
+    @Test
+    void incompleteReconnectLeavesRevokedAccountUntouched() {
+        OffsetDateTime oldConnectedAt = OffsetDateTime.of(2020, 1, 1, 0, 0, 0, 0, ZoneOffset.UTC);
+        OffsetDateTime oldUpdatedAt = OffsetDateTime.of(2020, 1, 2, 0, 0, 0, 0, ZoneOffset.UTC);
+        OffsetDateTime oldRevokedAt = OffsetDateTime.of(2020, 1, 3, 0, 0, 0, 0, ZoneOffset.UTC);
+        ConnectedAccount revokedAccount = connectedAccounts.saveAndFlush(new ConnectedAccount(
+                user.getId(),
+                ConnectedAccountProvider.GOOGLE,
+                "google-sub-123",
+                "person@example.test",
+                "v1:revoked-access-placeholder",
+                "v1:revoked-refresh-placeholder",
+                null,
+                REVOKED_SCOPES,
+                1));
+        jdbcTemplate.update(
+                "UPDATE connected_accounts "
+                        + "SET status = 'REVOKED', access_token_encrypted = NULL, "
+                        + "refresh_token_encrypted = NULL, token_expires_at = NULL, "
+                        + "connected_at = ?, updated_at = ?, revoked_at = ? "
+                        + "WHERE id = ?",
+                oldConnectedAt,
+                oldUpdatedAt,
+                oldRevokedAt,
+                revokedAccount.getId());
+
+        String state = startFlow();
+        when(googleOAuthClient.exchangeAuthorizationCode(eq("auth-code"), anyString()))
+                .thenReturn(new GoogleOAuthTokens(
+                        ACCESS_TOKEN,
+                        REFRESH_TOKEN,
+                        OffsetDateTime.now(ZoneOffset.UTC).plusHours(1),
+                        List.of(GmailOAuthScopes.OPENID, GmailOAuthScopes.USERINFO_EMAIL),
+                        "Bearer"));
+
+        assertThatThrownBy(() -> service.completeAuthorization("auth-code", state))
+                .isInstanceOf(InvalidRequestException.class)
+                .hasMessage("Google did not grant required Gmail permissions");
+
+        ConnectedAccount reloaded = connectedAccounts
+                .findByUserIdAndProvider(user.getId(), ConnectedAccountProvider.GOOGLE)
+                .orElseThrow();
+        assertThat(reloaded.getId()).isEqualTo(revokedAccount.getId());
+        assertThat(reloaded.getStatus()).isEqualTo(ConnectedAccountStatus.REVOKED);
+        assertThat(reloaded.getAccessTokenEncrypted()).isNull();
+        assertThat(reloaded.getRefreshTokenEncrypted()).isNull();
+        assertThat(reloaded.getTokenExpiresAt()).isNull();
+        assertThat(reloaded.getGrantedScopes()).containsExactlyElementsOf(REVOKED_SCOPES);
+        assertThat(reloaded.getConnectedAt()).isEqualTo(oldConnectedAt);
+        assertThat(reloaded.getUpdatedAt()).isEqualTo(oldUpdatedAt);
+        assertThat(reloaded.getRevokedAt()).isEqualTo(oldRevokedAt);
+        assertThat(connectionCount()).isEqualTo(1);
+        verify(googleOAuthClient, never()).fetchUserInfo(anyString());
     }
 
     @Test
@@ -249,6 +396,74 @@ class GmailOAuthServiceIT extends PostgreSqlIntegrationTestSupport {
                 String.class,
                 user.getId());
         assertThat(providerAccountId).isEqualTo("existing-google-sub");
+    }
+
+    @Test
+    void differentGoogleIdentityAfterRevocationReplacesIdentityInTheSameRow() {
+        ConnectedAccount existing = saveAccountWithStatus("REVOKED");
+        String state = startFlow();
+        when(googleOAuthClient.exchangeAuthorizationCode(eq("auth-code"), anyString())).thenReturn(tokens());
+        when(googleOAuthClient.fetchUserInfo(ACCESS_TOKEN))
+                .thenReturn(new GoogleUserInfo("different-google-sub", "different@example.test", true));
+
+        ConnectedAccountResponse response = service.completeAuthorization("auth-code", state);
+
+        ConnectedAccount reloaded = connectedAccounts
+                .findByUserIdAndProvider(user.getId(), ConnectedAccountProvider.GOOGLE)
+                .orElseThrow();
+        String newAad = "fluxis:gmail-oauth:" + user.getId() + ":different-google-sub";
+        assertThat(response.providerAccountId()).isEqualTo("different-google-sub");
+        assertThat(reloaded.getId()).isEqualTo(existing.getId());
+        assertThat(reloaded.getProviderAccountId()).isEqualTo("different-google-sub");
+        assertThat(reloaded.getAccountEmail()).isEqualTo("different@example.test");
+        assertThat(reloaded.getStatus()).isEqualTo(ConnectedAccountStatus.CONNECTED);
+        assertThat(reloaded.getRevokedAt()).isNull();
+        assertThat(encryption.decrypt(reloaded.getAccessTokenEncrypted(), 1, newAad)).isEqualTo(ACCESS_TOKEN);
+        assertThat(encryption.decrypt(reloaded.getRefreshTokenEncrypted(), 1, newAad)).isEqualTo(REFRESH_TOKEN);
+        assertThat(connectionCount()).isEqualTo(1);
+    }
+
+    @Test
+    void differentGoogleIdentityWhileReauthRequiredProducesConflictWithoutChanges() {
+        saveAccountWithStatus("REAUTH_REQUIRED");
+        String state = startFlow();
+        when(googleOAuthClient.exchangeAuthorizationCode(eq("auth-code"), anyString())).thenReturn(tokens());
+        when(googleOAuthClient.fetchUserInfo(ACCESS_TOKEN))
+                .thenReturn(new GoogleUserInfo("different-google-sub", "different@example.test", true));
+
+        assertThatThrownBy(() -> service.completeAuthorization("auth-code", state))
+                .isInstanceOf(ConflictException.class);
+
+        ConnectedAccount reloaded = connectedAccounts
+                .findByUserIdAndProvider(user.getId(), ConnectedAccountProvider.GOOGLE)
+                .orElseThrow();
+        assertThat(reloaded.getProviderAccountId()).isEqualTo("existing-google-sub");
+        assertThat(reloaded.getStatus()).isEqualTo(ConnectedAccountStatus.REAUTH_REQUIRED);
+        assertThat(reloaded.getAccessTokenEncrypted()).isNull();
+        assertThat(connectionCount()).isEqualTo(1);
+    }
+
+    private ConnectedAccount saveAccountWithStatus(String status) {
+        ConnectedAccount account = connectedAccounts.saveAndFlush(new ConnectedAccount(
+                user.getId(),
+                ConnectedAccountProvider.GOOGLE,
+                "existing-google-sub",
+                "existing@example.test",
+                "v1:existing-access",
+                "v1:existing-refresh",
+                OffsetDateTime.now(ZoneOffset.UTC).plusHours(1),
+                SCOPES,
+                1));
+        jdbcTemplate.update(
+                "UPDATE connected_accounts "
+                        + "SET status = ?, access_token_encrypted = NULL, "
+                        + "refresh_token_encrypted = NULL, token_expires_at = NULL, "
+                        + "revoked_at = CASE WHEN ? = 'REVOKED' THEN now() ELSE NULL END "
+                        + "WHERE id = ?",
+                status,
+                status,
+                account.getId());
+        return account;
     }
 
     private String startFlow() {

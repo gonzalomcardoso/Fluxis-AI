@@ -3,7 +3,7 @@ package com.fluxisai.gmail;
 import com.fluxisai.audit.AuditEventService;
 import org.springframework.stereotype.Service;
 
-import java.util.Collections;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -25,27 +25,80 @@ public class GmailConnectionService {
         this.audit = audit;
     }
 
-    public void disconnectCurrentUser() {
+    public GmailDisconnectResult disconnectCurrentUser() {
+        GmailDisconnectResult result;
+        Optional<OAuthTokens> tokens;
         try {
-            Optional<OAuthTokens> tokens = connectedAccounts.currentUserTokens();
-            tokens.ifPresent(this::revokeQuietly);
-            audit.record("GMAIL_DISCONNECT_SUCCESS", "GMAIL", null, "DISCONNECT", Collections.emptyMap());
-        } catch (RuntimeException e) {
-            audit.record("GMAIL_DISCONNECT_FAILED", "GMAIL", null, "DISCONNECT", Collections.emptyMap());
-            // No hacemos throw e;
-        } finally {
-            connectedAccounts.disconnectCurrentUser();
+            tokens = connectedAccounts.currentUserTokens();
+        } catch (RuntimeException exception) {
+            restoreInterruptIfNeeded(exception);
+            result = GmailDisconnectResult.CREDENTIAL_READ_ERROR;
+            cleanupOrThrow(result, exception);
+            audit.record("GMAIL_DISCONNECT", "GMAIL", null, "DISCONNECT", details(result));
+            return result;
         }
+
+        if (tokens.isEmpty()) {
+            result = GmailDisconnectResult.CREDENTIALS_ABSENT;
+            cleanupOrThrow(result, null);
+        } else {
+            result = revoke(tokens.get());
+        }
+
+        audit.record("GMAIL_DISCONNECT", "GMAIL", null, "DISCONNECT", details(result));
+        return result;
     }
 
-    private void revokeQuietly(OAuthTokens tokens) {
+    private GmailDisconnectResult revoke(OAuthTokens tokens) {
         String token = tokens.refreshToken() != null && !tokens.refreshToken().isBlank()
                 ? tokens.refreshToken()
                 : tokens.accessToken();
+        GmailDisconnectResult result;
         try {
             googleOAuthClient.revokeToken(token);
-        } catch (RuntimeException ignored) {
-            // Local cleanup still proceeds when Google cannot revoke the token.
+            result = GmailDisconnectResult.REMOTE_REVOCATION_CONFIRMED;
+        } catch (GoogleOAuthException exception) {
+            restoreInterruptIfNeeded(exception);
+            result = exception.getErrorCode() == GoogleOAuthErrorCode.INVALID_TOKEN
+                    ? GmailDisconnectResult.TOKEN_ALREADY_REVOKED
+                    : GmailDisconnectResult.REMOTE_REVOCATION_UNCONFIRMED;
+            cleanupOrThrow(result, exception);
+            return result;
+        } catch (RuntimeException exception) {
+            restoreInterruptIfNeeded(exception);
+            result = GmailDisconnectResult.REMOTE_REVOCATION_UNCONFIRMED;
+            cleanupOrThrow(result, exception);
+            return result;
+        }
+        cleanupOrThrow(result, null);
+        return result;
+    }
+
+    private void cleanupOrThrow(GmailDisconnectResult result, RuntimeException primaryFailure) {
+        try {
+            connectedAccounts.disconnectCurrentUser();
+        } catch (RuntimeException cleanupFailure) {
+            audit.record("GMAIL_DISCONNECT", "GMAIL", null, "DISCONNECT_FAILED", details(result));
+            restoreInterruptIfNeeded(cleanupFailure);
+            if (primaryFailure != null) {
+                cleanupFailure.addSuppressed(primaryFailure);
+            }
+            throw cleanupFailure;
+        }
+    }
+
+    private Map<String, Object> details(GmailDisconnectResult result) {
+        return Map.of("result", result.name());
+    }
+
+    private void restoreInterruptIfNeeded(Throwable failure) {
+        Throwable current = failure;
+        while (current != null) {
+            if (current instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            current = current.getCause();
         }
     }
 }

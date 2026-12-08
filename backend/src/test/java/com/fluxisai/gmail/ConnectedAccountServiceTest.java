@@ -10,7 +10,6 @@ import static org.mockito.Mockito.when;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Base64;
-import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -68,8 +67,7 @@ class ConnectedAccountServiceTest {
                 .startsWith("v1:")
                 .doesNotContain("plain-refresh-token");
         assertThat(saved.getEncryptionKeyVersion()).isEqualTo(1);
-        assertThat(response).extracting(ConnectedAccountResponse::accountEmail)
-                .isEqualTo("person@example.test");
+        assertThat(response.accountEmail()).isEqualTo("person@example.test");
         assertThat(response.toString()).doesNotContain("plain-access-token").doesNotContain("plain-refresh-token");
     }
 
@@ -176,6 +174,114 @@ class ConnectedAccountServiceTest {
                 EXPIRES_AT,
                 GmailOAuthScopes.BASELINE)))
                 .isInstanceOf(ConflictException.class);
+    }
+
+    @Test
+    void connectsADifferentGoogleIdentityAfterTheAccountWasRevoked() {
+        ConnectedAccount account = new ConnectedAccount(
+                userId,
+                ConnectedAccountProvider.GOOGLE,
+                "google-sub-123",
+                "person@example.test",
+                "encrypted-access",
+                "encrypted-refresh",
+                EXPIRES_AT,
+                GmailOAuthScopes.BASELINE,
+                1);
+        account.revoke();
+        when(accounts.findByUserIdAndProvider(userId, ConnectedAccountProvider.GOOGLE))
+                .thenReturn(Optional.of(account));
+        when(accounts.save(any(ConnectedAccount.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        ConnectedAccountResponse response = service.connectCurrentUser(new GoogleAccountConnection(
+                "different-google-sub",
+                "other@example.test",
+                "new-access-token",
+                "new-refresh-token",
+                EXPIRES_AT,
+                GmailOAuthScopes.BASELINE));
+
+        assertThat(response.providerAccountId()).isEqualTo("different-google-sub");
+        assertThat(response.accountEmail()).isEqualTo("other@example.test");
+        assertThat(account.getStatus()).isEqualTo(ConnectedAccountStatus.CONNECTED);
+        assertThat(account.getRevokedAt()).isNull();
+        OAuthTokens tokens = service.currentUserTokens().orElseThrow();
+        assertThat(tokens.accessToken()).isEqualTo("new-access-token");
+        assertThat(tokens.refreshToken()).isEqualTo("new-refresh-token");
+    }
+
+    @Test
+    void refusesToReplaceAGoogleIdentityThatRequiresReauthorization() {
+        ConnectedAccount account = new ConnectedAccount(
+                userId,
+                ConnectedAccountProvider.GOOGLE,
+                "google-sub-123",
+                "person@example.test",
+                "encrypted-access",
+                null,
+                EXPIRES_AT,
+                GmailOAuthScopes.BASELINE,
+                1);
+        account.requireReauthorization();
+        when(accounts.findByUserIdAndProvider(userId, ConnectedAccountProvider.GOOGLE))
+                .thenReturn(Optional.of(account));
+
+        assertThatThrownBy(() -> service.connectCurrentUser(new GoogleAccountConnection(
+                "different-google-sub",
+                "other@example.test",
+                "token",
+                null,
+                EXPIRES_AT,
+                GmailOAuthScopes.BASELINE)))
+                .isInstanceOf(ConflictException.class);
+        assertThat(account.getProviderAccountId()).isEqualTo("google-sub-123");
+        assertThat(account.getStatus()).isEqualTo(ConnectedAccountStatus.REAUTH_REQUIRED);
+    }
+
+    @Test
+    void entityRefusesToReplaceIdentityUnlessRevoked() {
+        ConnectedAccount account = new ConnectedAccount(
+                userId,
+                ConnectedAccountProvider.GOOGLE,
+                "google-sub-123",
+                "person@example.test",
+                "encrypted-access",
+                null,
+                EXPIRES_AT,
+                GmailOAuthScopes.BASELINE,
+                1);
+
+        assertThatThrownBy(() -> account.replaceRevokedIdentity("different-google-sub"))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(account.getProviderAccountId()).isEqualTo("google-sub-123");
+    }
+
+    @Test
+    void marksConnectedAccountAsReauthRequiredAndClearsCredentials() {
+        String associatedData = "fluxis:gmail-oauth:" + userId + ":google-sub-123";
+        ConnectedAccount account = new ConnectedAccount(
+                userId,
+                ConnectedAccountProvider.GOOGLE,
+                "google-sub-123",
+                "person@example.test",
+                encryption.encrypt("access", associatedData),
+                encryption.encrypt("refresh", associatedData),
+                EXPIRES_AT,
+                GmailOAuthScopes.BASELINE,
+                1);
+        when(accounts.findByUserIdAndProvider(userId, ConnectedAccountProvider.GOOGLE))
+                .thenReturn(Optional.of(account));
+        when(accounts.save(any(ConnectedAccount.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        service.requireReauthorizationForCurrentUser();
+
+        assertThat(account.getStatus()).isEqualTo(ConnectedAccountStatus.REAUTH_REQUIRED);
+        assertThat(account.getAccessTokenEncrypted()).isNull();
+        assertThat(account.getRefreshTokenEncrypted()).isNull();
+        assertThat(account.getTokenExpiresAt()).isNull();
+        assertThat(account.getRevokedAt()).isNull();
     }
 }
 

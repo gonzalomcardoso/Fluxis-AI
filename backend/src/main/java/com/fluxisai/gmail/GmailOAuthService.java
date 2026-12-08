@@ -55,8 +55,7 @@ public class GmailOAuthService {
     }
 
     public URI startAuthorization() {
-        requireConfigured();
-        List<String> scopes = properties.scopes();
+        List<String> scopes = configuredBaselineScopes();
 
         UUID userId = currentUser.id();
         String state = randomToken();
@@ -95,6 +94,10 @@ public class GmailOAuthService {
                 .consume(stateHash, userId, now)
                 .orElseThrow(GmailOAuthService::invalidAuthorizationRequest);
 
+        if (!GmailOAuthScopes.containsBaseline(request.requestedScopes())) {
+            throw new InvalidRequestException("OAuth authorization request is missing required Gmail permissions");
+        }
+
         String codeVerifier;
         try {
             codeVerifier = encryption.decrypt(
@@ -106,6 +109,10 @@ public class GmailOAuthService {
         }
 
         GoogleOAuthTokens tokens = googleOAuthClient.exchangeAuthorizationCode(code, codeVerifier);
+        List<String> grantedScopes = GmailOAuthScopes.normalize(tokens.scopes());
+        if (!GmailOAuthScopes.containsBaseline(grantedScopes)) {
+            throw new InvalidRequestException("Google did not grant required Gmail permissions");
+        }
         GoogleUserInfo userInfo = googleOAuthClient.fetchUserInfo(tokens.accessToken());
 
         if (!userInfo.emailVerified()) {
@@ -120,12 +127,21 @@ public class GmailOAuthService {
                     tokens.accessToken(),
                     tokens.refreshToken(),
                     tokens.expiresAt(),
-                    tokens.scopes());
+                    grantedScopes);
         } catch (IllegalArgumentException exception) {
             throw new InvalidRequestException("Google OAuth response is invalid");
         }
 
         return connectedAccountService.connectCurrentUser(connection);
+    }
+
+    private List<String> configuredBaselineScopes() {
+        requireConfigured();
+        List<String> scopes = GmailOAuthScopes.normalize(properties.scopes());
+        if (!GmailOAuthScopes.containsBaseline(scopes)) {
+            throw new IllegalStateException("Gmail OAuth scopes are missing required Gmail permissions");
+        }
+        return scopes;
     }
 
     private void requireConfigured() {

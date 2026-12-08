@@ -1,6 +1,5 @@
 package com.fluxisai.gmail;
 
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -82,9 +81,12 @@ class GmailConnectionControllerTest {
 
     @Test
     void disconnectRequiresCsrfAndDelegatesWhenPresent() throws Exception {
+        when(connectionService.disconnectCurrentUser())
+                .thenReturn(GmailDisconnectResult.REMOTE_REVOCATION_CONFIRMED);
+
         mockMvc.perform(delete("/api/gmail/connection").with(csrf()))
-                .andExpect(status().isNoContent())
-                .andExpect(content().string(""));
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$").value("REMOTE_REVOCATION_CONFIRMED"));
 
         verify(connectionService).disconnectCurrentUser();
     }
@@ -97,7 +99,22 @@ class GmailConnectionControllerTest {
         verifyNoInteractions(connectionService);
     }
 
+    @Test
+    void statusExposesReauthorizationWithoutCredentials() throws Exception {
+        when(connectedAccounts.currentUserConnection()).thenReturn(Optional.of(
+                response("person@example.test", ConnectedAccountStatus.REAUTH_REQUIRED)));
+
+        mockMvc.perform(get("/api/gmail/connection/status"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("REAUTH_REQUIRED"))
+                .andExpect(jsonPath("$.accessTokenEncrypted").doesNotExist());
+    }
+
     private ConnectedAccountResponse response(String email) {
+        return response(email, ConnectedAccountStatus.CONNECTED);
+    }
+
+    private ConnectedAccountResponse response(String email, ConnectedAccountStatus status) {
         return new ConnectedAccountResponse(
                 UUID.randomUUID(),
                 ConnectedAccountProvider.GOOGLE,
@@ -105,7 +122,7 @@ class GmailConnectionControllerTest {
                 email,
                 List.of(GmailOAuthScopes.GMAIL_METADATA),
                 OffsetDateTime.now(ZoneOffset.UTC).plusHours(1),
-                ConnectedAccountStatus.CONNECTED,
+                status,
                 OffsetDateTime.now(ZoneOffset.UTC));
     }
 }

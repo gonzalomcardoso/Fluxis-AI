@@ -111,6 +111,15 @@ class RestClientGoogleOAuthClientTest {
     }
 
     @Test
+    void buildsAuthorizationUriWithTheExactBaselineScopes() {
+        URI uri = client.buildAuthorizationUri(
+                "state", "challenge", GmailOAuthScopes.BASELINE);
+
+        assertThat(queryParameters(uri))
+                .containsEntry("scope", String.join(" ", GmailOAuthScopes.BASELINE));
+    }
+
+    @Test
     void rejectsNullOrBlankAuthorizationParameters() {
         assertThatThrownBy(() -> client.buildAuthorizationUri(
                 null, "challenge", List.of("scope-a")))
