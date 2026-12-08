@@ -50,6 +50,9 @@ docker-data/
 pgdata/
 *.log
 
+# ---- Local test evidence (may contain personal data) ----
+docs/local-evidence/
+
 # ---- IDEs and operating system ----
 .continue/
 .idea/
