@@ -90,7 +90,7 @@ quoted exactly as the (Spanish) UI shows them.
 |---|---|---|---|---|---|
 | 1 | Connect | PARTIAL | 2026-12-07 | Reauthorization from `REVOKED` with a real click by the PO: message "La cuenta de Google se ha conectado.", `?gmail=connected`, status `CONNECTED`, scopes `openid`, `email` and `gmail.metadata`, no token fields in the response. Q1/Q3 (AD, 2026-12-07): see "Database evidence" below | Connecting from scratch (no previous row) cannot be repeated without deleting the `connected_accounts` row |
 | 2 | Cancel the consent | OK | 2026-12-07 | Real cancellation on the Google screen; the connection did not change (status verified through the API) | Q1 at the time of the test can no longer be read (the row changed later in the session). Indirect DB evidence: cancelled flows left their requests unconsumed in Q3 (a cancel redirects before any database write) and there is still a single `connected_accounts` row |
-| 3 | Gmail permission denied | NOT RUN | | | The Google permissions screen has no checkbox to untick (a single permission). Decision pending from AP: treat it as covered by case 2 and the automated `MISSING_SCOPES` test, or rewrite the case |
+| 3 | Gmail permission denied | NOT RUN | 2026-12-09 | Closed by AP: covered by case 2 (DEV, OK) and the automated `callbackRejectsMissingGmailMetadataWithoutFetchingUserInfoOrConnecting` test (`MISSING_SCOPES`). The Google screen has a single permission and no checkbox to untick, so the case is not executable manually |
 | 4 | Disconnect | PARTIAL | 2026-12-07 | Status `REVOKED` verified; Fluxis disappears from myaccount.google.com/connections; the "Reautorizar Google" button appears. Q2 (AD): `GMAIL_DISCONNECT` / `DISCONNECT` / `REMOTE_REVOCATION_CONFIRMED` at 18:08 CET | Direct Q1/Q2 in `REVOKED` (AD, 2026-12-08 02:34 CET, after the disconnect at 02:31:33 CET). Q1: single row, same `id` `cc11…68ee` and `sub` `1058…2676`, `REVOKED`, `has_access_token = false`, `has_refresh_token = false`, `access_prefix` empty, `token_expires_at` empty, `revoked_at` 02:31:33, `connected_at` unchanged (2026-12-07 19:05:46); `granted_scopes` kept for traceability. Q2: `GMAIL_DISCONNECT` / `DISCONNECT` / `REMOTE_REVOCATION_CONFIRMED` at 02:31:33. Nothing missing from the database; the verdict is for AF/PO |
 | 5 | Reconnect the same account | OK | 2026-12-07 | From `REVOKED`, with a real click by the PO: same `id`, `revoked` cleared, full scopes, new `connectedAt`. Repeated a second time with the same result. Q1 (AD): single row, `id` `cc11…68ee`, `CONNECTED`, `revoked_at` empty, `access_prefix = v1:`, both tokens present. Q3: `consumed_at` set for every completed flow | See the note on automated clicks |
 | 6 | Change account after disconnecting | OK | | HTTP and visual evidence approved by the PO (see above) | Same row, new `providerAccountId`, scopes and `tokenExpiresAt` present |
@@ -230,8 +230,73 @@ the trimming of the `REVOKED` status response are moved to the start of Day 17.
 | Automated evidence | AD | Delivered | 2026-12-05 | Repeated on 2026-12-07 with the same results |
 | Database evidence Q1/Q2/Q3 | AD | Delivered | 2026-12-07 | See "Database evidence" in section 2 |
 | Critical reconnect test in DEV | PO | Approved | | |
-| Remaining DEV checklist cases | PO / AF | In progress | 2026-12-07 | AT: 6 OK (2, 5, 6, 7, 8, 9), 3 PARTIAL (1, 4, 10), 2 NOT RUN (3, 11). The decision on case 3 is missing; case 11 is deferred to TEST (PO decision, 2026-12-08) |
+| Remaining DEV checklist cases | PO / AF | Closed in TEST | 2026-12-09 | AT: 6 OK (2, 5, 6, 7, 8, 9), 3 PARTIAL (1, 4, 10), 2 NOT RUN (3, 11). TEST closed 1, 4, 10 and 11; case 3 is covered by case 2 and the automated `MISSING_SCOPES` test (AP decision) |
 | Retest of observation c and follow-up of cases 9 and 10 | AT | Delivered | 2026-12-08 | See "AT retest and follow-up" in section 2 |
 | Functional acceptance | AF | Pending | | Accepted / Accepted with remarks / Rejected |
-| Commit, PR and merge of `feat/d16` | PO | Pending | | Only the PO runs Git |
-| Validation in TEST | PO | Not started | | Only after DEV is approved (rule 4) |
+| Commit, PR and merge of `feat/d16` | PO | Done | 2026-12-08 | PR #17 merged into `dev` (merge commit `7b582c9`); the `feat/d16` branch was deleted |
+| DEV approval (rule 4) | PO | Approved | 2026-12-09 | Testing continues in TEST |
+| Validation in TEST | PO | Completed — PASS with remarks | 2026-12-09 | AP recommendation; AF/PO acceptance pending. See section 5 |
+
+## 5. TEST gate
+
+### PO decisions (2026-12-09)
+
+1. DEV is approved; the remaining tests, including case 11, continue in TEST.
+2. Migrations V15, V16 and V17 are approved for TEST. Before them, TEST is at V14. The
+   three migrations only create the new Gmail tables and their constraints, with no
+   backfill. A backup of the TEST database is taken before the start.
+3. TEST is built and started from the main checkout
+   `C:\Users\pudre\Documents\GitHub\Fluxis-AI` on `dev` (`7b582c9`), following
+   [environments.md](environments.md). Its `compose.test.yaml` already passes the Gmail
+   variables, and its `.env.test` and `.env.dev` are the files in use. The old
+   `prod\Fluxis-AI` and `test\Fluxis-AI` checkouts are no longer used, so the profile
+   variables `$composeRoot`, `$testRoot`, `$testEnvFile` and `$devEnvFile` must be updated
+   by the PO (done on 2026-12-09; the PROD paths still point to `prod\Fluxis-AI`).
+   - **Rule.** Build TEST only from a clean working tree on the approved commit, so that
+     DEV work in progress never reaches TEST.
+4. TEST uses the same Google test accounts as DEV. TEST keeps its own redirect URI
+   (`http://localhost:8084/api/gmail/oauth/callback`) and its own encryption key, which is
+   different from the DEV key.
+5. TEST uses its own Web OAuth client (`Fluxis AI Test`, created on 2026-12-09) inside the
+   same Google Cloud project as DEV. Its only redirect URI is
+   `http://localhost:8084/api/gmail/oauth/callback`. It has its own Client ID and Client
+   Secret, and it shares the consent screen, scopes and test users with DEV.
+   - **Known limitation.** Google groups the granted permissions by project: myaccount shows
+     one "Fluxis AI" entry for both environments. Removing it there (case 8), and possibly a
+     revocation from the app (case 4), can invalidate the tokens of the same Google account
+     in the other environment.
+   - **Mitigation.** Do not keep the same Google account connected in DEV and TEST at the
+     same time. If a revocation or token result looks wrong, check first whether that
+     account was used in the other environment.
+   - **PROD.** It will need its own project, as [gmail-integration.md](gmail-integration.md)
+     requires.
+
+### Evidence
+
+| Check | Result | Date | Notes |
+|---|---|---|---|
+| Google: TEST Web client `Fluxis AI Test` with only the 8084 URI; the 8084 URI removed from the DEV client | Done | 2026-12-09 | The DEV client keeps only the 8080 and 8083 URIs (confirmed by the PO) |
+| Database backup before V15 | Done | 2026-12-09 | `pg_dump -Fc`, 61 KB, 32 tables with data, `flyway_schema_history` included. Stored outside the repository; contains TEST data, not to be shared |
+| TEST checkout on `7b582c9` | Done | 2026-12-09 | `dev`, no local changes under `backend/` (only the two uncommitted Day 16 docs) |
+| Gmail variables in `.env.test` (set, values not shown) | Done | 2026-12-09 | All five set. Key: 44 characters, not all zeros, different from DEV. Client ID different from DEV. Redirect URI on 8084. One key entry only. `POSTGRES_TEST_PASSWORD` unchanged |
+| `env-test` image built | Done | 2026-12-09 | Built from `backend/` on `7b582c9`. The previous V14 image is kept as `fluxis-ai-backend:env-test-v14-backup` for rollback. `compose config --quiet` exit 0 |
+| Health on `8084` | Done | 2026-12-09 | Only `env-test` recreated (`--no-deps`). Healthy after 30 s, actuator `UP`. Known warning: the TEST volume was created under the old Compose project name `fluxis-ai`; the volume and its data are the expected ones |
+| Flyway V15–V17 applied, new tables empty | Done | 2026-12-09 | 14 → 17 in 0.14 s, no errors. `connected_accounts` = 0, `oauth_authorization_requests` = 0 |
+| Automated tests from `$testRoot` (AD) | Done | 2026-12-09 | Backend `mvnw verify`: 135/135 unit and 49/49 integration tests, BUILD SUCCESS. The constraint-violation log lines come from tests that check those constraints on purpose. Frontend: Vitest 26/26, `tsc`, lint and build green |
+| Manual smoke test on `5174`: cases 1, 4, 5 and 7 | Done | 2026-12-09 | OK at 13:42–13:52 CET; supplementary cases 6 and 10 also OK. No functional defects. Evidence: AT report |
+| Case 11, per-user isolation | Done | 2026-12-09 | OK with remark: X connected to A; Y (Demo user) saw "No hay ninguna cuenta de Google conectada." and only "Conectar Google". The 204 was inferred from the panel state (direct HTTP capture not taken); X remained `CONNECTED` with the same `connectedAt`. No cross-user write was attempted |
+| Only synthetic test data affected | Done | 2026-12-09 | After the manual run, `connected_accounts` held one `REVOKED` row (user `integration@fluxis.local`, row `ba0e9d4f`) with a real Google email and `sub`, and no tokens. With PO approval (option A, all rows) it was anonymised at 14:28:12 CET with a guarded `UPDATE` (exactly 1 row): `account_email = redacted-d16@example.test`, `provider_account_id = redacted-<id>`. `id`, status, scopes, `connected_at` and `revoked_at` were kept. Check: 0 real emails and 0 real `sub` values left; Gmail audit events hold no email. The pre-V15 backup holds no Gmail data. The panel of that user now shows the redacted email as «Revocada» |
+
+### AP review (2026-12-09)
+
+**Result: PASS with remarks.** Required manual cases 1, 4, 5, 7 and 11 are OK; supplementary cases 6 and 10 are OK; case 3 is closed as covered. Functional acceptance remains with AF; the PO closes.
+
+Remarks:
+
+1. **Personal account B.** The PO knowingly used a personal Gmail account as B, not a test-only account. `gmail.metadata` was granted, but Fluxis did not call the Gmail API; only OpenID user info (email and `sub`) was fetched. The access was revoked and the remaining local row was anonymised. A test-only B must be created before Day 17. The functional results are unaffected.
+2. **Case 11 evidence.** The 204 for Y was not captured directly. The panel's no-connection text is only rendered on a successful empty response, so the result is accepted with that inference; X was unchanged.
+3. **Cookies on `localhost`.** DEV and TEST share the browser cookie slot because cookies are not port-scoped; a login in one can drop the session in the other. Do not use both in the same browser profile. This is an environment limitation, not a backend session leak.
+4. **Y logout.** X's logout was verified with a 401. Y's logout is reported by the PO; the server-side session expiry was not independently verified.
+
+The anonymised row belongs to `integration@fluxis.local` (U1, the user called X in the AT report). Its `connected_at` 13:52:10 matches the B connection in case 6, so it is the B row; the masked email prefix alone could not distinguish A from B. U2 and U3 have no rows, consistent with only X having connected a Google account.
+

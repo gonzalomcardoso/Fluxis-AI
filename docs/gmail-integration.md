@@ -63,13 +63,22 @@ The Google console changes often; names may vary slightly.
    openssl rand -base64 32
    ```
 
-   In PowerShell it can be generated without persisting it to a file:
+   In PowerShell it can be generated without persisting it to a file or showing it on
+   screen: it goes straight to the clipboard. This version works in Windows PowerShell 5.1,
+   which does not have `RandomNumberGenerator.Fill`:
 
    ```powershell
    $key = New-Object byte[] 32
-   [System.Security.Cryptography.RandomNumberGenerator]::Fill($key)
-   [Convert]::ToBase64String($key)
+   $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+   $rng.GetBytes($key)
+   $rng.Dispose()
+   [Convert]::ToBase64String($key) | Set-Clipboard
+   Remove-Variable key, rng
    ```
+
+   After pasting it into the env file, clear the clipboard with `Set-Clipboard -Value ' '`.
+   Never use the all-zero value `AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=`, which is
+   what a failed generation leaves behind.
 
    Use different keys in DEV, TEST and PROD. Do not reuse the encryption key as a
    password, client secret or key for another service.
@@ -468,7 +477,7 @@ The status response can be viewed in the same browser by opening
 |---|---|---|---|
 | 1 | Connect | Dashboard → "Conectar Google" → choose account A → accept | UI: «La cuenta de Google se ha conectado.», status «Conectada» and email A. Status: `CONNECTED`, scopes with `openid`, `email` and `gmail.metadata`, no token fields. Q1: `has_access_token = true`, `access_prefix = v1:`, `revoked_at` empty. Q3: `consumed_at` set. |
 | 2 | Cancel the consent | "Conectar Google" → cancel at Google | UI: «No se pudo completar la autorización de Google.». Q1 unchanged. |
-| 3 | Gmail permission denied | "Conectar Google" → untick the Gmail permission on the Google screen | UI: error message. Q1 with no new connection and no changes. |
+| 3 | Gmail permission denied | Not executable: the Google screen has a single permission and no checkbox to untick. Closed by AP (2026-12-09) as covered by case 2 and the automated missing-scope test. | No manual UI check; the backend rejects a callback without `gmail.metadata` (`callbackRejectsMissingGmailMetadataWithoutFetchingUserInfoOrConnecting`). |
 | 4 | Disconnect | With account A connected → "Desconectar" | UI: «Gmail desconectado. Google ha confirmado la revocación del acceso.» and status «Revocada». Q1: `REVOKED`, `has_access_token = false`, `has_refresh_token = false`, `revoked_at` set. Q2: `GMAIL_DISCONNECT` / `DISCONNECT` / `REMOTE_REVOCATION_CONFIRMED`. Fluxis AI no longer appears at myaccount.google.com/permissions. |
 | 5 | Reconnect the same account | "Reautorizar Google" → account A | Status «Conectada». Q1: same `id` as in case 1 and `revoked_at` empty. |
 | 6 | Change account after disconnecting | Disconnect → "Reautorizar Google" → account **B** | Status «Conectada» with email B. Q1: same `id`, `provider_account_id` and email of B. |
