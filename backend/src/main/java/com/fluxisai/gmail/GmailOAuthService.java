@@ -95,7 +95,9 @@ public class GmailOAuthService {
                 .orElseThrow(GmailOAuthService::invalidAuthorizationRequest);
 
         if (!GmailOAuthScopes.containsBaseline(request.requestedScopes())) {
-            throw new InvalidRequestException("OAuth authorization request is missing required Gmail permissions");
+            throw new GmailCallbackRejectedException(
+                    GmailCallbackRejectionReason.MISSING_SCOPES,
+                    "OAuth authorization request is missing required Gmail permissions");
         }
 
         String codeVerifier;
@@ -111,12 +113,16 @@ public class GmailOAuthService {
         GoogleOAuthTokens tokens = googleOAuthClient.exchangeAuthorizationCode(code, codeVerifier);
         List<String> grantedScopes = GmailOAuthScopes.normalize(tokens.scopes());
         if (!GmailOAuthScopes.containsBaseline(grantedScopes)) {
-            throw new InvalidRequestException("Google did not grant required Gmail permissions");
+            throw new GmailCallbackRejectedException(
+                    GmailCallbackRejectionReason.MISSING_SCOPES,
+                    "Google did not grant required Gmail permissions");
         }
         GoogleUserInfo userInfo = googleOAuthClient.fetchUserInfo(tokens.accessToken());
 
         if (!userInfo.emailVerified()) {
-            throw new InvalidRequestException("Google account email is not verified");
+            throw new GmailCallbackRejectedException(
+                    GmailCallbackRejectionReason.EMAIL_NOT_VERIFIED,
+                    "Google account email is not verified");
         }
 
         GoogleAccountConnection connection;
@@ -129,7 +135,9 @@ public class GmailOAuthService {
                     tokens.expiresAt(),
                     grantedScopes);
         } catch (IllegalArgumentException exception) {
-            throw new InvalidRequestException("Google OAuth response is invalid");
+            throw new GmailCallbackRejectedException(
+                    GmailCallbackRejectionReason.INVALID_GOOGLE_RESPONSE,
+                    "Google OAuth response is invalid");
         }
 
         return connectedAccountService.connectCurrentUser(connection);
@@ -157,7 +165,8 @@ public class GmailOAuthService {
 
     private void requireCallbackText(String value, String message) {
         if (value == null || value.isBlank()) {
-            throw new InvalidRequestException(message);
+            throw new GmailCallbackRejectedException(
+                    GmailCallbackRejectionReason.MISSING_CODE_OR_STATE, message);
         }
     }
 
@@ -189,6 +198,8 @@ public class GmailOAuthService {
     }
 
     private static InvalidRequestException invalidAuthorizationRequest() {
-        return new InvalidRequestException("OAuth authorization request is invalid or expired");
+        return new GmailCallbackRejectedException(
+                GmailCallbackRejectionReason.INVALID_OR_CONSUMED_STATE,
+                "OAuth authorization request is invalid or expired");
     }
 }
