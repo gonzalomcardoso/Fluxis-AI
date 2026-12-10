@@ -4,6 +4,13 @@ app:
   cors:
     allowed-origins: ${APP_FRONTEND_URL:http://localhost:5175},http://127.0.0.1:5175
 
+# The API documentation is for DEV and TEST only; PROD must not publish the API map.
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
 server:
   servlet:
     session:
