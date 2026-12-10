@@ -236,6 +236,7 @@ the trimming of the `REVOKED` status response are moved to the start of Day 17.
 | Commit, PR and merge of `feat/d16` | PO | Done | 2026-12-08 | PR #17 merged into `dev` (merge commit `7b582c9`); the `feat/d16` branch was deleted |
 | DEV approval (rule 4) | PO | Approved | 2026-12-09 | Testing continues in TEST |
 | Validation in TEST | PO | Completed — PASS with remarks | 2026-12-09 | AP recommendation; AF/PO acceptance pending. See section 5 |
+| Deployment to PROD | PO / AD | Done | 2026-12-09 | Approved by the PO without waiting for AF; Gmail not configured in PROD. See section 6 |
 
 ## 5. TEST gate
 
@@ -300,3 +301,54 @@ Remarks:
 
 The anonymised row belongs to `integration@fluxis.local` (U1, the user called X in the AT report). Its `connected_at` 13:52:10 matches the B connection in case 6, so it is the B row; the masked email prefix alone could not distinguish A from B. U2 and U3 have no rows, consistent with only X having connected a Google account.
 
+
+## 6. PROD deployment
+
+### PO decisions (2026-12-09)
+
+1. TEST → PROD is approved without waiting for the AF acceptance (rule 4). AF acceptance
+   remains pending and the PO owns that risk.
+2. Migrations V15, V16 and V17 are approved for PROD (rule 5), after a verified backup.
+3. Gmail is **not configured** in PROD yet: no Google client and no encryption key. The panel
+   is visible, but "Conectar Google" fails until PROD has its own Google Cloud project and key.
+   Hiding the panel while Gmail is not configured is a Day 17 candidate.
+   **Superseded the same day by decision 6.**
+4. PROD is started with the PROD configuration files in `prod\Fluxis-AI` (branch `prod`,
+   `d4ad821`, PR #18 from `dev`). Its content is identical to `e6f6b78`, the code validated
+   in TEST. **Superseded the same day by decision 5.**
+5. PROD runs from the main checkout `C:\Users\pudre\Documents\GitHub\Fluxis-AI`, like DEV
+   and TEST. The profile now sets `$prodRoot = $root`; `prod\Fluxis-AI` is kept untouched as
+   a fallback.
+   - **Rule.** Build PROD only when the main checkout is on the approved commit with a clean
+     `backend/`. Otherwise unvalidated `dev` work would reach PROD. Recreating without a
+     build (`--no-build`) reuses the approved image.
+6. Gmail is **enabled** in PROD with its own Web OAuth client (Testing mode), its own
+   encryption key and the redirect URI `http://localhost:8085/api/gmail/oauth/callback`.
+   The PO confirmed the Google side (own project, Gmail API, scopes, test users and that
+   single redirect URI). Only accounts controlled by the owner are used; their email and
+   `sub` stay in the PROD database. Keep a copy of the PROD key outside the repository: if
+   it is lost, the stored tokens cannot be decrypted and the accounts must reconnect.
+
+### Evidence
+
+| Check | Result | Notes |
+|---|---|---|
+| Before | Done | PROD at V14, 1 user, `env-prod` healthy on `127.0.0.1:8085` |
+| `.env.prod` | Done | `APP_TOKEN_ENCRYPTION_KEY_VERSION=1` added (a blank value would break startup). The Google variables and the key are intentionally absent |
+| Backup before V15 | Done | `pg_dump -Fc`, 47 KB, `flyway_schema_history` included. Stored outside the repository; contains PROD data |
+| Image | Done | Built from `prod\Fluxis-AI\backend` on `d4ad821`. The previous image is kept as `fluxis-ai-backend:env-prod-pre-d16` |
+| First start | **Failed** | `password authentication failed for user "fluxis_prod"` before Flyway ran (database unchanged at V14). Cause: `POSTGRES_PROD_PASSWORD` in `prod\Fluxis-AI\.env.prod` held the TEST value. The old container had been started 12 days earlier with the correct value, so the error only showed on recreate. Verified without printing values; the PO corrected the file. No database password was changed |
+| Second start | Done | Only `env-prod` recreated. Flyway 14 → 17 in 0.21 s, no errors; healthy after 35 s; actuator `UP` |
+| After | Done | V14–V17 successful; `connected_accounts` = 0, `oauth_authorization_requests` = 0; still 1 user; `/api/gmail/connection/status` without a session returns 401 |
+| Main checkout `.env.prod` | Done | It held the DEV Client ID, Client Secret and key, and a redirect URI on 8080. The PO replaced them: all variables set, key of 32 bytes different from DEV and TEST, Client ID different from DEV and TEST, redirect URI on 8085, no duplicates. `compose config` exit 0 |
+| Switch to the main checkout | Done | Only `env-prod` recreated with `--no-build` (same image). Flyway "up to date" at 17; healthy after 30 s; actuator `UP`; still 1 user and 0 connected accounts. The five Gmail variables are present in the container |
+| Gmail smoke test on `5175` (connect, status, disconnect) | Pending | PO; AD runs read-only Q1/Q2 with masked emails |
+
+### Follow-up
+
+- The PROD frontend (`npm run dev:prod`, port 5175) and the login with the PROD account are
+  checked by the PO.
+- Docker warns that the PROD and TEST volumes were created under the old Compose project
+  name `fluxis-ai`. The volumes are the right ones; never remove or recreate them to clear
+  the warning.
+- The main checkout `Fluxis-AI` is on branch `prod`; switch it back to `dev` before new work.
