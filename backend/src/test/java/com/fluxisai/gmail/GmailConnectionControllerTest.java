@@ -1,5 +1,8 @@
 package com.fluxisai.gmail;
 
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -108,6 +111,56 @@ class GmailConnectionControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("REAUTH_REQUIRED"))
                 .andExpect(jsonPath("$.accessTokenEncrypted").doesNotExist());
+    }
+
+    @Test
+    void statusOfARevokedConnectionExposesNoIdentityData() throws Exception {
+        ConnectedAccount account = account();
+        account.revoke();
+        when(connectedAccounts.currentUserConnection())
+                .thenReturn(Optional.of(ConnectedAccountResponse.from(account)));
+
+        mockMvc.perform(get("/api/gmail/connection/status"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("REVOKED"))
+                .andExpect(jsonPath("$.provider").value("GOOGLE"))
+                .andExpect(jsonPath("$.connectedAt").exists())
+                .andExpect(jsonPath("$.providerAccountId").value(nullValue()))
+                .andExpect(jsonPath("$.accountEmail").value(nullValue()))
+                .andExpect(jsonPath("$.grantedScopes").value(nullValue()))
+                .andExpect(jsonPath("$.tokenExpiresAt").value(nullValue()))
+                .andExpect(content().string(not(containsString("person@example.test"))))
+                .andExpect(content().string(not(containsString("google-sub-123"))));
+    }
+
+    @Test
+    void statusRequiringReauthorizationKeepsOnlyTheAccountEmail() throws Exception {
+        ConnectedAccount account = account();
+        account.requireReauthorization();
+        when(connectedAccounts.currentUserConnection())
+                .thenReturn(Optional.of(ConnectedAccountResponse.from(account)));
+
+        mockMvc.perform(get("/api/gmail/connection/status"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("REAUTH_REQUIRED"))
+                .andExpect(jsonPath("$.accountEmail").value("person@example.test"))
+                .andExpect(jsonPath("$.providerAccountId").value(nullValue()))
+                .andExpect(jsonPath("$.grantedScopes").value(nullValue()))
+                .andExpect(jsonPath("$.tokenExpiresAt").value(nullValue()))
+                .andExpect(content().string(not(containsString("google-sub-123"))));
+    }
+
+    private ConnectedAccount account() {
+        return new ConnectedAccount(
+                UUID.randomUUID(),
+                ConnectedAccountProvider.GOOGLE,
+                "google-sub-123",
+                "person@example.test",
+                "v1:encrypted-access",
+                "v1:encrypted-refresh",
+                OffsetDateTime.now(ZoneOffset.UTC).plusHours(1),
+                List.of(GmailOAuthScopes.GMAIL_METADATA),
+                1);
     }
 
     private ConnectedAccountResponse response(String email) {

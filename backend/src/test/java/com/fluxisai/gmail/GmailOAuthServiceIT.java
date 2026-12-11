@@ -20,6 +20,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import com.fluxisai.PostgreSqlIntegrationTestSupport;
@@ -176,6 +177,19 @@ class GmailOAuthServiceIT extends PostgreSqlIntegrationTestSupport {
                 .findByUserIdAndProvider(user.getId(), ConnectedAccountProvider.GOOGLE)
                 .orElseThrow();
         assertThat(account.getGrantedScopes()).containsExactlyElementsOf(SCOPES);
+
+        List<Map<String, Object>> events = connectAuditEvents();
+        assertThat(events).hasSize(1);
+        assertThat(events.getFirst())
+                .containsEntry("entity_type", "GMAIL")
+                .containsEntry("entity_id", account.getId())
+                .containsEntry("action", "CONNECT");
+        String details = (String) events.getFirst().get("details");
+        assertThat(details)
+                .contains("\"connection\": \"NEW\"")
+                .contains("\"previousStatus\": \"NONE\"")
+                .contains("\"refreshTokenStored\": true")
+                .doesNotContain(ACCESS_TOKEN, REFRESH_TOKEN, "person@example.test", "google-sub-123", "v1:");
     }
 
     @Test
@@ -396,6 +410,7 @@ class GmailOAuthServiceIT extends PostgreSqlIntegrationTestSupport {
                 String.class,
                 user.getId());
         assertThat(providerAccountId).isEqualTo("existing-google-sub");
+        assertThat(connectAuditEvents()).isEmpty();
     }
 
     @Test
@@ -421,6 +436,13 @@ class GmailOAuthServiceIT extends PostgreSqlIntegrationTestSupport {
         assertThat(encryption.decrypt(reloaded.getAccessTokenEncrypted(), 1, newAad)).isEqualTo(ACCESS_TOKEN);
         assertThat(encryption.decrypt(reloaded.getRefreshTokenEncrypted(), 1, newAad)).isEqualTo(REFRESH_TOKEN);
         assertThat(connectionCount()).isEqualTo(1);
+        List<Map<String, Object>> events = connectAuditEvents();
+        assertThat(events).hasSize(1);
+        assertThat(events.getFirst()).containsEntry("entity_id", existing.getId());
+        assertThat((String) events.getFirst().get("details"))
+                .contains("\"connection\": \"IDENTITY_CHANGED\"")
+                .contains("\"previousStatus\": \"REVOKED\"")
+                .doesNotContain("different@example.test", "different-google-sub", "existing-google-sub");
     }
 
     @Test
@@ -441,6 +463,7 @@ class GmailOAuthServiceIT extends PostgreSqlIntegrationTestSupport {
         assertThat(reloaded.getStatus()).isEqualTo(ConnectedAccountStatus.REAUTH_REQUIRED);
         assertThat(reloaded.getAccessTokenEncrypted()).isNull();
         assertThat(connectionCount()).isEqualTo(1);
+        assertThat(connectAuditEvents()).isEmpty();
     }
 
     private ConnectedAccount saveAccountWithStatus(String status) {
@@ -491,6 +514,13 @@ class GmailOAuthServiceIT extends PostgreSqlIntegrationTestSupport {
                 "SELECT consumed_at FROM oauth_authorization_requests WHERE state_hash = ?",
                 (resultSet, rowNumber) -> resultSet.getObject(1, OffsetDateTime.class),
                 hexSha256(state));
+    }
+
+    private List<Map<String, Object>> connectAuditEvents() {
+        return jdbcTemplate.queryForList(
+                "SELECT entity_type, entity_id, action, details::text AS details FROM audit_events "
+                        + "WHERE user_id = ? AND event_type = 'GMAIL_CONNECT' ORDER BY created_at",
+                user.getId());
     }
 
     private int connectionCount() {

@@ -67,7 +67,10 @@ export function GmailConnectionPanel() {
         ? 'No se pudo completar la autorización de Google.'
         : null
   const current = connection.data
+  // REAUTH_REQUIRED must be authorized again with the same Google identity. A REVOKED
+  // connection can link any identity, so it is offered as a new connection.
   const needsAuthorization = current?.status === 'REAUTH_REQUIRED' || current?.status === 'REVOKED'
+  const authorizeLabel = current?.status === 'REAUTH_REQUIRED' ? 'Reautorizar Google' : 'Conectar Google'
 
   async function handleDisconnect() {
     setError(null)
@@ -90,7 +93,7 @@ export function GmailConnectionPanel() {
         </div>
         {!current || needsAuthorization ? (
           <a className="inline-flex min-h-10 items-center rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700" href={apiUrl('/gmail/oauth/start')}>
-            {needsAuthorization ? 'Reautorizar Google' : 'Conectar Google'}
+            {authorizeLabel}
           </a>
         ) : (
           <Button disabled={disconnect.isPending} onClick={() => void handleDisconnect()} variant="quiet">
@@ -117,7 +120,10 @@ export function GmailConnectionPanel() {
       {current ? (
         <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
           <div><dt className="text-slate-500">Estado</dt><dd className="font-semibold text-slate-900">{statusLabels[current.status]}</dd></div>
-          <div><dt className="text-slate-500">Cuenta</dt><dd className="font-semibold text-slate-900">{current.accountEmail}</dd></div>
+          {/* The backend sends no email for a REVOKED connection. */}
+          {current.accountEmail !== null && (
+            <div><dt className="text-slate-500">Cuenta</dt><dd className="font-semibold text-slate-900">{current.accountEmail}</dd></div>
+          )}
         </dl>
       ) : <p className="mt-4 text-sm text-slate-500">No hay ninguna cuenta de Google conectada.</p>}
     </section>

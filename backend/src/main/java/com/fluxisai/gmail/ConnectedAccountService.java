@@ -1,8 +1,11 @@
 package com.fluxisai.gmail;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
+import com.fluxisai.audit.AuditEventService;
 import com.fluxisai.common.error.ConflictException;
 import com.fluxisai.common.security.CurrentUser;
 
@@ -19,14 +22,17 @@ public class ConnectedAccountService {
     private final ConnectedAccountRepository accounts;
     private final TokenEncryptionService encryption;
     private final CurrentUser currentUser;
+    private final AuditEventService audit;
 
     public ConnectedAccountService(
             ConnectedAccountRepository accounts,
             TokenEncryptionService encryption,
-            CurrentUser currentUser) {
+            CurrentUser currentUser,
+            AuditEventService audit) {
         this.accounts = accounts;
         this.encryption = encryption;
         this.currentUser = currentUser;
+        this.audit = audit;
     }
 
     @Transactional
@@ -36,6 +42,7 @@ public class ConnectedAccountService {
                 .findByUserIdAndProvider(userId, ConnectedAccountProvider.GOOGLE)
                 .orElse(null);
 
+        ConnectedAccountStatus previousStatus = account == null ? null : account.getStatus();
         boolean identityChanged = account != null
                 && !account.getProviderAccountId().equals(connection.providerAccountId());
         // A different Google identity is accepted only after an explicit
@@ -83,7 +90,30 @@ public class ConnectedAccountService {
                     encryption.keyVersion());
         }
 
-        return ConnectedAccountResponse.from(accounts.save(account));
+        ConnectedAccount saved = accounts.save(account);
+        // Same transaction as the save: the event exists only if the connection does.
+        audit.record("GMAIL_CONNECT", "GMAIL", saved.getId(), "CONNECT", connectDetails(
+                GmailConnectType.of(previousStatus, identityChanged),
+                previousStatus,
+                saved.getGrantedScopes(),
+                saved.getRefreshTokenEncrypted() != null));
+        return ConnectedAccountResponse.from(saved);
+    }
+
+    /**
+     * Audit details for a successful connection. Functional facts only: never the
+     * email address, the Google {@code sub} or any credential.
+     */
+    private static Map<String, Object> connectDetails(
+            GmailConnectType type,
+            ConnectedAccountStatus previousStatus,
+            List<String> grantedScopes,
+            boolean refreshTokenStored) {
+        return Map.of(
+                "connection", type.name(),
+                "previousStatus", previousStatus == null ? "NONE" : previousStatus.name(),
+                "grantedScopes", List.copyOf(grantedScopes),
+                "refreshTokenStored", refreshTokenStored);
     }
 
     @Transactional(readOnly = true)
