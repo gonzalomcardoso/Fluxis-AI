@@ -236,7 +236,8 @@ the trimming of the `REVOKED` status response are moved to the start of Day 17.
 | Commit, PR and merge of `feat/d16` | PO | Done | 2026-12-08 | PR #17 merged into `dev` (merge commit `7b582c9`); the `feat/d16` branch was deleted |
 | DEV approval (rule 4) | PO | Approved | 2026-12-09 | Testing continues in TEST |
 | Validation in TEST | PO | Completed — PASS with remarks | 2026-12-09 | AP recommendation; AF/PO acceptance pending. See section 5 |
-| Deployment to PROD | PO / AD | Done | 2026-12-09 | Approved by the PO without waiting for AF; Gmail not configured in PROD. See section 6 |
+| Deployment to PROD | PO / AD | Done | 2026-12-09 | Approved by the PO without waiting for AF. Gmail enabled the same day; API documentation disabled and callback rejection logs added on 2026-12-10. See section 6 |
+| PROD smoke test | PO / AD | Done | 2026-12-10 | Connect, disconnect and reconnect checked through the audit log (Q2) and Q1. See section 6 |
 
 ## 5. TEST gate
 
@@ -322,12 +323,37 @@ The anonymised row belongs to `integration@fluxis.local` (U1, the user called X 
    - **Rule.** Build PROD only when the main checkout is on the approved commit with a clean
      `backend/`. Otherwise unvalidated `dev` work would reach PROD. Recreating without a
      build (`--no-build`) reuses the approved image.
-6. Gmail is **enabled** in PROD with its own Web OAuth client (Testing mode), its own
-   encryption key and the redirect URI `http://localhost:8085/api/gmail/oauth/callback`.
-   The PO confirmed the Google side (own project, Gmail API, scopes, test users and that
-   single redirect URI). Only accounts controlled by the owner are used; their email and
-   `sub` stay in the PROD database. Keep a copy of the PROD key outside the repository: if
-   it is lost, the stored tokens cannot be decrypted and the accounts must reconnect.
+   **Superseded on 2026-12-10 by decision 7.**
+6. Gmail is **enabled** in PROD with its own Web OAuth client (`Fluxis AI PROD`, Testing
+   mode), its own encryption key and the redirect URI
+   `http://localhost:8085/api/gmail/oauth/callback`. Only accounts controlled by the owner
+   are used; their email and `sub` stay in the PROD database. Keep a copy of the PROD key
+   outside the repository: if it is lost, the stored tokens cannot be decrypted and the
+   accounts must reconnect.
+   - **Correction (2026-12-10).** The PROD client is **not** in its own project. The three
+     clients (`Fluxis AI DEV`, `Fluxis AI Test`, `Fluxis AI PROD`) share one Google Cloud
+     project: same project number in the three Client IDs, confirmed by the PO in the
+     console. Separate per environment: client, secret, redirect URI and encryption key, so
+     codes and tokens never cross environments. Shared: test users, consent screen, scopes,
+     publishing status and the single "Fluxis AI" grant in each Google account.
+   - **Rule.** The same Google account may be connected in several environments at the same
+     time (verified on 2026-12-09). Never remove "Fluxis AI" from the Google account
+     permissions page for an account in use in another environment, above all PROD: it
+     removes the grant for the whole project. Whether "Desconectar" in one environment
+     revokes the grant of the others is not verified yet; it can be checked once Fluxis
+     reads Gmail.
+   - **Pending decision (AP/PO).** Accept the shared project as a temporary limitation while
+     PROD is local, or create an own PROD project before real users. AD recommends the own
+     project.
+7. PROD runs only from `C:\Users\pudre\Documents\GitHub\prod\Fluxis-AI` (branch `prod`):
+   backend, `.env.prod` and frontend (`npm run dev:prod` from its `frontend/`). The main
+   checkout is for DEV and TEST only. The profile sets `$prodRoot` back to that folder.
+   - **Rule.** Before a PROD build: `prod` branch, clean tree, `git pull`. Run `npm ci` in
+     `frontend/` whenever `package-lock.json` changed.
+   - `Fluxis-AI\.env.prod` in the main checkout is no longer used and still holds the PROD
+     key and secret; the PO should delete it or blank those values.
+8. The account B-TEST used in TEST is a test-only account approved by the PO; its data may
+   stay in the TEST database.
 
 ### Evidence
 
@@ -342,13 +368,81 @@ The anonymised row belongs to `integration@fluxis.local` (U1, the user called X 
 | After | Done | V14–V17 successful; `connected_accounts` = 0, `oauth_authorization_requests` = 0; still 1 user; `/api/gmail/connection/status` without a session returns 401 |
 | Main checkout `.env.prod` | Done | It held the DEV Client ID, Client Secret and key, and a redirect URI on 8080. The PO replaced them: all variables set, key of 32 bytes different from DEV and TEST, Client ID different from DEV and TEST, redirect URI on 8085, no duplicates. `compose config` exit 0 |
 | Switch to the main checkout | Done | Only `env-prod` recreated with `--no-build` (same image). Flyway "up to date" at 17; healthy after 30 s; actuator `UP`; still 1 user and 0 connected accounts. The five Gmail variables are present in the container |
-| Gmail smoke test on `5175` (connect, status, disconnect) | Pending | PO; AD runs read-only Q1/Q2 with masked emails |
+| First Gmail connection | Done | 2026-12-09 19:26 CET, account `gon***@gmail.com` (`sub` `1107…`), after a first attempt at 19:23 that failed without a logged reason (the rejection log did not exist yet) |
+| API documentation off and rejection logs (2026-12-10) | Done | Rebuilt from `a14424c` (`origin/prod`, PR #21; same content as TEST). Previous image kept as `env-prod-pre-logs`. Profile `prod`; the jar's `application-prod.yml` has the `springdoc` block; `/v3/api-docs`, `/swagger-ui/index.html` and `/swagger-ui.html` return 404; health 200; no SpringDoc warning at startup. A callback without a session logs one `status=401 reason=unauthenticated` line with booleans only. Gmail row unchanged by the rebuild |
+| Switch to `prod\Fluxis-AI` (2026-12-10 19:14 CET) | Done | Its `.env.prod` held the DEV client, secret and key and a redirect URI on 8080; the PO copied the PROD values. All 11 variables checked equal to the running container without printing them. Only `env-prod` recreated with `--no-build` (image `4ad906ea89fb` = `a14424c`); Compose working directory and env file are now the PROD folder. Gmail row unchanged; DEV and TEST documentation still 200; frontend 5175 served from `prod\Fluxis-AI\frontend` after a clean `npm ci` |
+| Gmail smoke test on `5175` (2026-12-10) | Done | See "PROD smoke test" below |
+
+### PROD smoke test (2026-12-10, CET)
+
+Read-only evidence from `postgres-prod` (Q1/Q2, emails masked) and from the `env-prod` log.
+
+| Time | Event | Evidence |
+|---|---|---|
+| 19:20:10 | Disconnect of `gon***@gmail.com` | Q2: `GMAIL_DISCONNECT / DISCONNECT / TOKEN_ALREADY_REVOKED`. Google had already revoked the grant before the click (see observation 1) |
+| 19:20:47 | Reconnect attempt | Log: `reason=missing_scopes`. The Gmail permission was not granted on the Google screen |
+| 19:24 and 19:53 | Two flows started and never completed | Authorization requests not consumed; no callback reached the backend |
+| 19:59:35 | Reconnect attempt | Log: `reason=missing_scopes` |
+| 20:00:00 | Successful connection | Request consumed; no rejection line |
+| 20:01:47 | Callback without session and without parameters | Log: `status=401 reason=unauthenticated hasSessionCookie=false hasCode=false hasState=false hasError=false` |
+| **20:03:36** | Disconnect | Q2: `GMAIL_DISCONNECT / DISCONNECT / REMOTE_REVOCATION_CONFIRMED`. Google confirmed the revocation |
+| 20:04:32 | Second disconnect on the already revoked account | Q2: `GMAIL_DISCONNECT / DISCONNECT / CREDENTIALS_ABSENT` |
+| 20:04:51 | Successful connection with another account | Request consumed; no rejection line. Q1: same row `d9efd430…`, `CONNECTED`, `pud***@hotmail.com` (`sub` `1055…`), access and refresh tokens present, expiry set, `revoked_at` empty, scopes `gmail.metadata`, `email`, `openid` |
+
+Result: connect, disconnect (with confirmed remote revocation) and the change of account after
+`REVOKED` work in PROD. Every rejected callback left exactly one line, with no code, state,
+token or email.
+
+### New observations (2026-12-10)
+
+1. **Grant lost before 19:20.** The PROD connection of `gon***@gmail.com` (connected on
+   2026-12-09 19:26) was already revoked at Google when it was disconnected. The cause is not
+   known: most likely an action with the same Google account in another environment or on the
+   Google account permissions page, since the project is shared (decision 6).
+2. **`missing_scopes` on the first consent.** Five cases: two in PROD (2026-12-10 19:20 and
+   19:59 CET) and three in DEV (2026-12-11 13:11, 13:14 and 16:40 CET). Pattern: the first
+   consent fails and the next one works. It is not limited to a revoked account: at 16:40
+   the account had never authorized Fluxis before. The Google screen shows no difference
+   between the rejected and the accepted attempt. Cause not confirmed.
+   - DEV evidence (2026-12-11): the saved authorization request asked for `openid`, `email`
+     and `gmail.metadata` in all cases, but the `scope` that Google returned on the callback
+     had no `gmail.metadata` on the three rejected attempts (`email userinfo.email openid`)
+     and had it on the three accepted ones. So the rejection comes from the check on the
+     permissions **granted by Google**, not from the saved request: Google did not grant
+     the Gmail permission on that first attempt. Read from the DEV DEBUG log, keeping only
+     the `scope` parameter (`code` and `state` not copied).
+   - PROD has no DEBUG log, so there both checks still log the same `missing_scopes`.
+     Proposed to AP: split the reason into `missing_requested_scopes` and
+     `missing_granted_scopes`, and log the granted scope names in the second one.
+   - Day 17 candidate: a specific UI message for this case, after AF reviews the text.
+3. **Disconnect on an already revoked account.** At 20:04:32 a second disconnect was recorded
+   on the `REVOKED` account (`CREDENTIALS_ABSENT`). The same happened in DEV on 2026-12-11
+   at 13:13:46, and there the cause is confirmed (AT and PO): the PO clicked «Desconectar»
+   in a second tab that still showed the account as connected, after AT had disconnected
+   from another tab at 13:12:50. The frontend sets `refetchOnWindowFocus: false`
+   (`frontend/src/app/App.tsx`), so a tab keeps its old state until it reloads. The PROD
+   case most likely has the same cause (not confirmed). The backend handles it correctly
+   (`CREDENTIALS_ABSENT`, no error, no change). Day 17 phase 3 (7.4): the disconnect
+   confirmation should reload the status when it opens.
+4. **Account without Gmail in PROD.** The account now connected is a Google account with a
+   non-Gmail address. The connection works, but it probably has no Gmail mailbox, so reading
+   Gmail will fail once that is implemented. The PO decides whether it stays connected.
+5. **DEV logs OAuth codes.** `org.springframework.security: DEBUG` in `application-dev.yml`
+   writes the full callback URL, with `code` and `state`, to the DEV log. TEST and PROD are
+   not affected. Proposed to AP: lower that logger in DEV.
+6. **Hibernate logs failing rows.** On a constraint violation Hibernate writes the whole row
+   at WARN; in PROD that could include an email. Proposed to AP: raise
+   `org.hibernate.orm.jdbc.error` above WARN.
+7. **Browser blocked during the check.** During the check the shared Chrome stopped loading any
+   page (also external sites), which blocked AT's check. PROD answered normally from the
+   server side the whole time (health 200, frontend 200, login 401 for wrong credentials).
 
 ### Follow-up
 
-- The PROD frontend (`npm run dev:prod`, port 5175) and the login with the PROD account are
-  checked by the PO.
 - Docker warns that the PROD and TEST volumes were created under the old Compose project
   name `fluxis-ai`. The volumes are the right ones; never remove or recreate them to clear
   the warning.
-- The main checkout `Fluxis-AI` is on branch `prod`; switch it back to `dev` before new work.
+- Pending PO/AP decisions: own Google project for PROD (decision 6), keeping the current PROD
+  account (observation 4), and the Day 17 candidates (observations 2, 3, 5 and 6).
+- AP/PO update `docs/security.md` ("API documentation only in DEV/TEST") and
+  `docs/environment-validation.md` (404 check of the documentation in the PROD gate).
