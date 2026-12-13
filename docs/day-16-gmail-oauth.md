@@ -238,7 +238,7 @@ the trimming of the `REVOKED` status response are moved to the start of Day 17.
 | Validation in TEST | PO | Completed — PASS with remarks | 2026-12-09 | AP recommendation. AF accepted with remarks on 2026-12-13. See section 5 |
 | Deployment to PROD | PO / AD | Done | 2026-12-09 | Approved by the PO without waiting for AF. Gmail enabled the same day; API documentation disabled and callback rejection logs added on 2026-12-10. See section 6 |
 | PROD smoke test | PO / AD | Done | 2026-12-10 | Connect, disconnect and reconnect checked through the audit log (Q2) and Q1. See section 6 |
-| Day 16 closure | PO | Pending | | Ready for the PO: AF acceptance recorded; open items in "Follow-up" (section 6) do not block the closure |
+| Day 16 closure | PO | Closed | 2026-12-14 | Closed by the PO after the AF acceptance. Open items in "Follow-up" (section 6) stay open and do not block the closure |
 
 ### Functional acceptance (AF, 2026-12-13)
 
