@@ -232,12 +232,27 @@ the trimming of the `REVOKED` status response are moved to the start of Day 17.
 | Critical reconnect test in DEV | PO | Approved | | |
 | Remaining DEV checklist cases | PO / AF | Closed in TEST | 2026-12-09 | AT: 6 OK (2, 5, 6, 7, 8, 9), 3 PARTIAL (1, 4, 10), 2 NOT RUN (3, 11). TEST closed 1, 4, 10 and 11; case 3 is covered by case 2 and the automated `MISSING_SCOPES` test (AP decision) |
 | Retest of observation c and follow-up of cases 9 and 10 | AT | Delivered | 2026-12-08 | See "AT retest and follow-up" in section 2 |
-| Functional acceptance | AF | Pending | | Accepted / Accepted with remarks / Rejected |
+| Functional acceptance | AF | Accepted with remarks | 2026-12-13 | See "Functional acceptance (AF, 2026-12-13)" below |
 | Commit, PR and merge of `feat/d16` | PO | Done | 2026-12-08 | PR #17 merged into `dev` (merge commit `7b582c9`); the `feat/d16` branch was deleted |
 | DEV approval (rule 4) | PO | Approved | 2026-12-09 | Testing continues in TEST |
-| Validation in TEST | PO | Completed — PASS with remarks | 2026-12-09 | AP recommendation; AF/PO acceptance pending. See section 5 |
+| Validation in TEST | PO | Completed — PASS with remarks | 2026-12-09 | AP recommendation. AF accepted with remarks on 2026-12-13. See section 5 |
 | Deployment to PROD | PO / AD | Done | 2026-12-09 | Approved by the PO without waiting for AF. Gmail enabled the same day; API documentation disabled and callback rejection logs added on 2026-12-10. See section 6 |
 | PROD smoke test | PO / AD | Done | 2026-12-10 | Connect, disconnect and reconnect checked through the audit log (Q2) and Q1. See section 6 |
+| Day 16 closure | PO | Pending | | Ready for the PO: AF acceptance recorded; open items in "Follow-up" (section 6) do not block the closure |
+
+### Functional acceptance (AF, 2026-12-13)
+
+**Accepted with remarks.** Grounds:
+
+- DEV: cases 2, 5, 6, 7, 8 and 9 OK; cases 1, 4 and 10 closed in TEST; case 3 covered by
+  case 2 and an automated test (AP decision).
+- TEST: PASS with remarks; case 11 (isolation between users) OK with remarks.
+- PROD: smoke test 9/9 OK (2026-12-10).
+- The items moved to Day 17 (audit event on connect, trace of callback rejections and the
+  reduced `REVOKED` status response) are implemented and verified.
+
+AF note: this acceptance does not authorize any change, deployment or environment
+promotion.
 
 ## 5. TEST gate
 
@@ -344,10 +359,14 @@ The anonymised row belongs to `integration@fluxis.local` (U1, the user called X 
      reads Gmail.
    - **Pending decision (AP/PO).** Accept the shared project as a temporary limitation while
      PROD is local, or create an own PROD project before real users. AD recommends the own
-     project.
+     project. **Deferred by the PO until it is needed (2026-12-13); it does not block the
+     Day 16 closure.**
 7. PROD runs only from `C:\Users\pudre\Documents\GitHub\prod\Fluxis-AI` (branch `prod`):
    backend, `.env.prod` and frontend (`npm run dev:prod` from its `frontend/`). The main
    checkout is for DEV and TEST only. The profile sets `$prodRoot` back to that folder.
+   **Confirmed by the PO on 2026-12-13.** The "PROD frontend source" section of
+   `environments.md` will be aligned with this decision on the `feat/day17-phase1` branch,
+   in a separate task.
    - **Rule.** Before a PROD build: `prod` branch, clean tree, `git pull`. Run `npm ci` in
      `frontend/` whenever `package-lock.json` changed.
    - `Fluxis-AI\.env.prod` in the main checkout is no longer used and still holds the PROD
@@ -399,11 +418,14 @@ token or email.
    2026-12-09 19:26) was already revoked at Google when it was disconnected. The cause is not
    known: most likely an action with the same Google account in another environment or on the
    Google account permissions page, since the project is shared (decision 6).
-2. **`missing_scopes` on the first consent.** Five cases: two in PROD (2026-12-10 19:20 and
-   19:59 CET) and three in DEV (2026-12-11 13:11, 13:14 and 16:40 CET). Pattern: the first
-   consent fails and the next one works. It is not limited to a revoked account: at 16:40
-   the account had never authorized Fluxis before. The Google screen shows no difference
-   between the rejected and the accepted attempt. Cause not confirmed.
+2. **Intermittent `missing_scopes`.** Six rejections: two in PROD (2026-12-10 19:20 and
+   19:59 CET) and four in DEV (2026-12-11 13:11, 13:14 and 16:40 CET; 2026-12-12 11:45 CET).
+   The pattern is intermittent: on 2026-12-13 the second test account, revoked before,
+   connected on the first attempt twice in a row (19:22:45 and 19:27:23 CET), so "the first
+   consent fails and the next one works" does not hold. The Google screen shows no
+   difference between a rejected and an accepted attempt. Cause not known. Still proven:
+   when it fails, it is Google that does not grant `gmail.metadata`; Fluxis always requests
+   it.
    - DEV evidence (2026-12-11): the saved authorization request asked for `openid`, `email`
      and `gmail.metadata` in all cases, but the `scope` that Google returned on the callback
      had no `gmail.metadata` on the three rejected attempts (`email userinfo.email openid`)
@@ -414,6 +436,13 @@ token or email.
    - PROD has no DEBUG log, so there both checks still log the same `missing_scopes`.
      Proposed to AP: split the reason into `missing_requested_scopes` and
      `missing_granted_scopes`, and log the granted scope names in the second one.
+   - **Diagnostic log (Day 17).** Implemented on Day 17 at AF's request: the reason is now
+     split and the WARN line carries the requested, granted and missing scope names. The
+     2026-12-12 11:45:41 CET case in DEV is the first one logged with scope names:
+     `reason=missing_granted_scopes`, Google granted `openid,userinfo.email`, missing
+     `gmail.metadata`. The Google account used in that case is not determined: the
+     rejection happens before Fluxis reads the identity. Evidence:
+     [Day 17, section 2.3](day-17-gmail-sync.md#23-diagnostic-log-for-missing-scopes-requested-by-af-2026-12-11).
    - Day 17 candidate: a specific UI message for this case, after AF reviews the text.
 3. **Disconnect on an already revoked account.** At 20:04:32 a second disconnect was recorded
    on the `REVOKED` account (`CREDENTIALS_ABSENT`). The same happened in DEV on 2026-12-11
@@ -430,6 +459,12 @@ token or email.
 5. **DEV logs OAuth codes.** `org.springframework.security: DEBUG` in `application-dev.yml`
    writes the full callback URL, with `code` and `state`, to the DEV log. TEST and PROD are
    not affected. Proposed to AP: lower that logger in DEV.
+   - **Fixed on Day 17 and verified by AT on 2026-12-13.** The DEBUG level was removed from
+     `application-dev.yml`, and `DevProfileCallbackLoggingIT` fails if a callback `code` or
+     `state` reaches the DEV log again. `env-dev` recreated with image `5eca4f563768`,
+     started at 19:25:01 CET; one callback at 19:27:23 CET; 0 lines with `code=`, `state=`
+     or `FilterChainProxy`. The old log was discarded when the container was recreated. See
+     [Day 17, section 2.4](day-17-gmail-sync.md#24-dev-callback-logging-requested-by-af-2026-12-12).
 6. **Hibernate logs failing rows.** On a constraint violation Hibernate writes the whole row
    at WARN; in PROD that could include an email. Proposed to AP: raise
    `org.hibernate.orm.jdbc.error` above WARN.
@@ -442,7 +477,12 @@ token or email.
 - Docker warns that the PROD and TEST volumes were created under the old Compose project
   name `fluxis-ai`. The volumes are the right ones; never remove or recreate them to clear
   the warning.
-- Pending PO/AP decisions: own Google project for PROD (decision 6), keeping the current PROD
-  account (observation 4), and the Day 17 candidates (observations 2, 3, 5 and 6).
-- AP/PO update `docs/security.md` ("API documentation only in DEV/TEST") and
-  `docs/environment-validation.md` (404 check of the documentation in the PROD gate).
+- Open items at closure (AF, 2026-12-13):
+  - `missing_scopes` (observation 2): **open**, cause not known.
+  - Own Google project for PROD (decision 6): **open**, deferred by the PO.
+  - PROD folder (decision 7): **resolved** on 2026-12-13.
+- Still pending a PO decision: keeping the current PROD account (observation 4). Day 17
+  candidates: observations 3 and 6 (observation 5 fixed on Day 17).
+- `docs/security.md` ("API documentation only in DEV/TEST") and
+  `docs/environment-validation.md` (404 check of the documentation in the PROD gate):
+  updated on 2026-12-13.
