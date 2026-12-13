@@ -7,9 +7,9 @@ spring:
     hibernate:
       ddl-auto: validate
 
-logging:
-  level:
-    org.springframework.security: DEBUG
+# Spring Security stays at its default level (INFO). At DEBUG it writes every request URL
+# with its query string, which for the Gmail OAuth callback includes the authorization code
+# and the state. Guarded by DevProfileCallbackLoggingIT.
 
 app:
   cors:

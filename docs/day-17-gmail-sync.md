@@ -68,6 +68,155 @@ Panel by state:
 | `REVOKED` | Estado «Revocada», no account row | «Conectar Google» (was «Reautorizar Google»: any identity can be linked after `REVOKED`, and no email is shown) |
 | No row | «No hay ninguna cuenta de Google conectada.» | «Conectar Google» |
 
+### 2.3 Diagnostic log for missing scopes (requested by AF, 2026-12-11)
+
+Context: `missing_scopes` rejections in PROD and DEV, intermittent, cause not confirmed
+(Day 16, observation 2; current count and pattern in "Pattern after the DEV checks" below).
+No change to the scopes requested, the OAuth flow or the panel message.
+
+The single `missing_scopes` reason is split by the check that failed:
+
+| Reason | Check in `GmailOAuthService.completeAuthorization` | Google called |
+|---|---|---|
+| `missing_requested_scopes` | The saved authorization request lacks a baseline scope | No (the code is not exchanged) |
+| `missing_granted_scopes` | Google's token response lacks a baseline scope | Token exchange only; no user info, no connection |
+
+Both write one WARN line with the scope names:
+
+```
+Gmail OAuth callback rejected: reason=missing_granted_scopes requestedScopes=openid,email,gmail.metadata grantedScopes=email,userinfo.email,openid missingScopes=gmail.metadata userId=<Fluxis user id>
+Gmail OAuth callback rejected: reason=missing_requested_scopes requestedScopes=openid,email grantedScopes=not_exchanged missingScopes=gmail.metadata userId=<Fluxis user id>
+```
+
+- `requestedScopes`: the saved request. `grantedScopes`: Google's token response as
+  returned (before the `userinfo.email` → `email` alias is applied); `not_exchanged` when
+  the code was not exchanged; `none` when Google returned no scope. `missingScopes`: the
+  result of the validation, the baseline scopes that were absent.
+- Scope names only, through an allowlist of known Google scope names; any other value is
+  logged as `other`. No email, Google `sub`, token, code, `state` or secret. `userId` is
+  the internal Fluxis user id, as in the other rejection lines.
+
+**AT check in DEV (after the PO rebuilds `env-dev`):** when a Google consent ends in the
+generic error «No se pudo completar la autorización de Google.», the `env-dev` log has one
+WARN line `Gmail OAuth callback rejected: reason=missing_granted_scopes` (or
+`missing_requested_scopes`) with `requestedScopes`, `grantedScopes` and `missingScopes`,
+and nothing else from that callback at WARN level. Expected for the known pattern:
+`grantedScopes` without `gmail.metadata` and `missingScopes=gmail.metadata`. Images built
+before the fix in section 2.4 also write the full callback URL at DEBUG: with them, filter by
+`reason=` when collecting evidence.
+
+#### Evidence: first capture in DEV (2026-12-12)
+
+`env-dev` rebuilt by the PO at 11:39 CET with the diagnostic log (previous image kept as
+`env-dev-pre-diag`). WARN line from the `env-dev` log (Fluxis user id shortened here):
+
+```
+2026-12-12T10:45:41Z WARN Gmail OAuth callback rejected: reason=missing_granted_scopes requestedScopes=openid,email,gmail.metadata grantedScopes=openid,userinfo.email missingScopes=gmail.metadata userId=a34c546c…
+```
+
+Context (read-only queries on `postgres-dev`, masked; CET):
+
+| CET | Event | Evidence |
+|---|---|---|
+| 11:45:10–11 | Disconnect of the DEV connection `cc11…68ee` (`tfl***@gmail.com`) | `GMAIL_DISCONNECT`, `REMOTE_REVOCATION_CONFIRMED`; row `REVOKED` |
+| 11:45:16 – 11:45:40 | Google account chosen on the consent screen | **Not determined.** The PO does not remember which account was chosen, and the rejection happens before Fluxis reads the identity, so neither the log nor the database records it. It must not be read as the disconnected account or as an account new to Fluxis |
+| 11:45:16 | New authorization request | Saved request: `openid,email,gmail.metadata` |
+| 11:45:40 | Google redirects back | `scope` on the callback URL: `email userinfo.email openid` (DEBUG log, only this parameter read) |
+| 11:45:41 | Rejection | The WARN line above; the only callback WARN line since the rebuild. No audit event; the connection stays `REVOKED` |
+
+Result:
+
+- The rejection comes from the **granted** check (`missing_granted_scopes`), not from the
+  saved request: Fluxis asked for `gmail.metadata` and Google's token response did not
+  include it. This is the sixth case and the first one logged with the scope names.
+- The token response granted `openid,userinfo.email`; the callback URL listed
+  `email userinfo.email openid`. Both lack `gmail.metadata`, so the two Google sources
+  agree.
+- The line has only scope names and the Fluxis user id: no email, `sub`, token, code or
+  `state`.
+- The Google account used is not determined (see the table above).
+- Cause still not confirmed.
+
+#### Pattern after the DEV checks (2026-12-13)
+
+- On 2026-12-13 a second Google account, revoked before, connected **on the first attempt
+  twice in a row** (19:22:45 and 19:27:23 CET, the second on the rebuilt `env-dev`). So the
+  earlier description "the first consent fails and the next one works" no longer holds.
+- Current description: **intermittent**. Six `missing_scopes` rejections (two in PROD, four
+  in DEV) and at least two connections that worked on the first attempt after a revocation.
+  Cause not known.
+- Still proven: when it fails, it is Google that does not grant `gmail.metadata`. Fluxis
+  requested it every time (saved request), and the scope Google returned lacked it (callback
+  URL in the three 2026-12-11 DEV cases, token response in the 2026-12-12 case).
+
+### 2.4 DEV callback logging (requested by AF, 2026-12-12)
+
+**Problem.** `application-dev.yml` set `org.springframework.security: DEBUG`. At DEBUG,
+Spring Security's `FilterChainProxy` writes every request URL with its query string
+(`Securing GET /api/gmail/oauth/callback?code=…&state=…` and `Secured GET …`), so the
+single-use authorization code and the `state` reached the DEV log. Only DEV: TEST sets
+Spring Security to WARN and PROD has no DEBUG level (AT: 0 such lines in their containers).
+
+**Fix.** The DEBUG level is removed from `application-dev.yml`; Spring Security stays at its
+default (INFO) in every profile. The whole level is removed rather than only
+`FilterChainProxy`: other Spring Security loggers also write the full URL at DEBUG (for
+example the request cache, "Saved request …", for a callback without a session), so muting a
+single logger would not be reliable.
+
+**Other loggers checked** (code and configuration, all profiles):
+
+| Source | Result |
+|---|---|
+| Spring Security | Was the only source (DEV DEBUG). Fixed |
+| Tomcat access log | Not enabled (`server.tomcat.accesslog` not set) |
+| Request logging filters (`CommonsRequestLoggingFilter`, `spring.mvc.log-request-details`) | None |
+| `RestClient` calls to Google (token exchange, user info, revocation) | No interceptor or logger; `org.springframework.web` at default INFO, which does not log requests or bodies |
+| Hibernate SQL and bind values | Not enabled |
+| Application loggers | `GmailOAuthController`: reason codes, allowlisted values and the Fluxis user id only. `LoggingAuthenticationEntryPoint`: booleans only. `GlobalExceptionHandler`: not involved in the callback |
+| Live DEV log, 2026-12-12 | Lines with a `code=`/`state=` value or a token pattern (`ya29.`, `1//0`, `access_token`, `refresh_token`), counted by logger without printing values: 2, both `FilterChainProxy` (one `Securing`, one `Secured`) |
+
+**Existing log lines (proposal; the operation is the PO's).** The only callback with `code`
+and `state` in a DEV log is in the current `env-dev` container (its log lives with the
+container). The code is single-use and already exchanged, and the `state` was consumed in
+the database, so neither can be replayed. Proposal: when the PO rebuilds `env-dev` with this
+fix, the backend container is recreated and that log is discarded with it; no other step is
+needed. Checked: no copy of a `code` or `state` value in `docs/`, `docs/local-evidence/` or
+AD's working files.
+
+**Regression test.** `DevProfileCallbackLoggingIT` starts the application with the `dev`
+profile (PostgreSQL in Testcontainers, DEV seeder replaced by a mock) and checks that:
+
+- Spring Security and `FilterChainProxy` are not at DEBUG;
+- a callback without a session, an authenticated callback and a Google error callback,
+  sent with a synthetic `code` and `state` in the query string, leave neither value in the
+  log.
+
+With the old DEV configuration all four tests fail (15 `FilterChainProxy` lines with the
+synthetic values); with the fix they pass.
+
+**`userId` in the rejection lines (justification).** Every rejection line, including the
+diagnostic one, logs `userId`: the internal Fluxis user UUID. It is kept because:
+
+- it is the only way to match a rejection with that user's `oauth_authorization_requests`
+  and `audit_events` rows, which is how every case in this document was diagnosed;
+- it is a pseudonymous internal key: it is not the email, the Google `sub` or any Google
+  value, and nothing outside the Fluxis database links it to a person;
+- the same id is already stored with every audit event of that user.
+
+If AF/AP decide to replace it, it changes in all rejection lines at once (they share
+`userIdForLog()` in `GmailOAuthController`, and `LoggingAuthenticationEntryPoint` logs no
+user id).
+
+**AT check in DEV (after the PO rebuilds `env-dev`):** one Google connection attempt; the
+`env-dev` log has no line containing `code=` or `state=` with a value, and the callback leaves
+at most one `Gmail OAuth callback rejected` WARN line (none if it connects).
+
+**Result (AT, 2026-12-13): OK.** `env-dev` recreated by the PO with image `5eca4f563768`,
+started at 19:25:01 CET. One connection at 19:27:23 CET went through the new container; its
+log has 0 lines with `DEBUG`, `code=`, `state=`, `FilterChainProxy` or `oauth/callback`. The
+old log, with the callbacks of 2026-12-12 11:45 and 2026-12-13 19:22, was discarded when the
+container was recreated. Vitest 40/40 (earlier timeouts were due to low RAM on the machine).
+
 ## 3. Gmail API constraints with `gmail.metadata`
 
 - `users.messages.list` works, with `maxResults` (≤ 500), `pageToken` and `labelIds`. The

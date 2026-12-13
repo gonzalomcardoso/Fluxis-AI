@@ -2,6 +2,7 @@ package com.fluxisai.gmail;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -254,10 +255,49 @@ class GmailOAuthServiceTest {
                 .thenReturn(tokensWithScopes(List.of(GmailOAuthScopes.OPENID, GmailOAuthScopes.EMAIL)));
 
         assertThatThrownBy(() -> service.completeAuthorization("auth-code", state))
-                .isInstanceOf(InvalidRequestException.class)
-                .hasMessage("Google did not grant required Gmail permissions");
+                .isInstanceOf(GmailCallbackRejectedException.class)
+                .hasMessage("Google did not grant required Gmail permissions")
+                .extracting(exception -> ((GmailCallbackRejectedException) exception).reason())
+                .isEqualTo(GmailCallbackRejectionReason.MISSING_GRANTED_SCOPES);
         verify(googleOAuthClient, never()).fetchUserInfo(anyString());
         verifyNoInteractions(connectedAccountService);
+    }
+
+    @Test
+    void grantedScopeRejectionCarriesWhatWasRequestedAndWhatGoogleGranted() {
+        String state = "granted-scope-diagnostics";
+        mockConsumedRequest(state, SCOPES);
+        when(googleOAuthClient.exchangeAuthorizationCode("auth-code", "verifier"))
+                .thenReturn(tokensWithScopes(List.of(
+                        GmailOAuthScopes.EMAIL,
+                        GmailOAuthScopes.USERINFO_EMAIL,
+                        GmailOAuthScopes.OPENID)));
+
+        GmailCallbackRejectedException rejection = catchThrowableOfType(
+                GmailCallbackRejectedException.class,
+                () -> service.completeAuthorization("auth-code", state));
+
+        GmailScopeDiagnostics scopes = rejection.scopes().orElseThrow();
+        assertThat(scopes.requested()).containsExactlyElementsOf(SCOPES);
+        assertThat(scopes.granted()).containsExactly(
+                GmailOAuthScopes.EMAIL, GmailOAuthScopes.USERINFO_EMAIL, GmailOAuthScopes.OPENID);
+        assertThat(scopes.missingForLog()).isEqualTo("gmail.metadata");
+    }
+
+    @Test
+    void requestedScopeRejectionCarriesTheSavedRequestAndNoGrantedScopes() {
+        String state = "requested-scope-diagnostics";
+        mockConsumedRequest(state, List.of(GmailOAuthScopes.OPENID, GmailOAuthScopes.EMAIL));
+
+        GmailCallbackRejectedException rejection = catchThrowableOfType(
+                GmailCallbackRejectedException.class,
+                () -> service.completeAuthorization("auth-code", state));
+
+        GmailScopeDiagnostics scopes = rejection.scopes().orElseThrow();
+        assertThat(scopes.requested()).containsExactly(GmailOAuthScopes.OPENID, GmailOAuthScopes.EMAIL);
+        assertThat(scopes.granted()).isNull();
+        assertThat(scopes.grantedForLog()).isEqualTo("not_exchanged");
+        verifyNoInteractions(googleOAuthClient, connectedAccountService);
     }
 
     @Test
@@ -270,8 +310,10 @@ class GmailOAuthServiceTest {
                         GmailOAuthScopes.GMAIL_METADATA)));
 
         assertThatThrownBy(() -> service.completeAuthorization("auth-code", state))
-                .isInstanceOf(InvalidRequestException.class)
-                .hasMessage("Google did not grant required Gmail permissions");
+                .isInstanceOf(GmailCallbackRejectedException.class)
+                .hasMessage("Google did not grant required Gmail permissions")
+                .extracting(exception -> ((GmailCallbackRejectedException) exception).reason())
+                .isEqualTo(GmailCallbackRejectionReason.MISSING_GRANTED_SCOPES);
         verify(googleOAuthClient, never()).fetchUserInfo(anyString());
         verifyNoInteractions(connectedAccountService);
     }
@@ -284,8 +326,10 @@ class GmailOAuthServiceTest {
                 .thenReturn(tokensWithScopes(List.of()));
 
         assertThatThrownBy(() -> service.completeAuthorization("auth-code", state))
-                .isInstanceOf(InvalidRequestException.class)
-                .hasMessage("Google did not grant required Gmail permissions");
+                .isInstanceOf(GmailCallbackRejectedException.class)
+                .hasMessage("Google did not grant required Gmail permissions")
+                .extracting(exception -> ((GmailCallbackRejectedException) exception).reason())
+                .isEqualTo(GmailCallbackRejectionReason.MISSING_GRANTED_SCOPES);
         verify(googleOAuthClient, never()).fetchUserInfo(anyString());
         verifyNoInteractions(connectedAccountService);
     }
@@ -318,8 +362,10 @@ class GmailOAuthServiceTest {
         mockConsumedRequest(state, List.of(GmailOAuthScopes.OPENID, GmailOAuthScopes.EMAIL));
 
         assertThatThrownBy(() -> service.completeAuthorization("auth-code", state))
-                .isInstanceOf(InvalidRequestException.class)
-                .hasMessage("OAuth authorization request is missing required Gmail permissions");
+                .isInstanceOf(GmailCallbackRejectedException.class)
+                .hasMessage("OAuth authorization request is missing required Gmail permissions")
+                .extracting(exception -> ((GmailCallbackRejectedException) exception).reason())
+                .isEqualTo(GmailCallbackRejectionReason.MISSING_REQUESTED_SCOPES);
         verifyNoInteractions(googleOAuthClient, connectedAccountService);
     }
 

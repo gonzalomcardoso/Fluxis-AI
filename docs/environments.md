@@ -82,7 +82,7 @@ Invoke-RestMethod http://localhost:8085/actuator/health
 
 Dev frontend: run `npm run dev` from `frontend/`; it proxies to port `8083`.
 Test frontend: run `npm run dev:test` from `frontend/`; it proxies to port `8084`.
-PROD frontend: run `npm run dev:prod` from `frontend/`; it proxies to port `8085`.
+PROD frontend: run `npm run dev:prod` from `frontend/`; it proxies to port `8085`. Only from an approved commit: see [PROD frontend source](#prod-frontend-source).
 
 Automated backend integration tests use Testcontainers and an ephemeral PostgreSQL instance; they do not connect to these manual Compose databases. Run `.\mvnw.cmd verify` from `backend/`.
 
@@ -107,6 +107,41 @@ docker compose --project-name fluxis-env-prod --env-file $prodEnvFile --file $pr
 Bootstrap is only for an empty users table. Reset and check require exactly one account; password check is read-only. Do not run bootstrap again after the account exists.
 
 ## PROD operating constraints
+
+### PROD frontend source
+
+Approved by AF on 2026-12-11.
+
+**Rule.** PROD serves only a frontend that matches a commit approved for PROD. This
+applies to every frontend change, not only to Gmail.
+
+Why: `npm run dev:prod` serves the files of the folder it runs in, as they are on disk.
+Uncommitted or unapproved changes in that folder reach PROD at once, and a frontend that
+does not match the PROD backend can break the API contract (for example, a Zod schema that
+rejects the backend's response).
+
+Before starting the PROD frontend, in the folder it will run from:
+
+```powershell
+git switch prod
+git pull
+git status --short          # must print nothing
+git rev-parse --short HEAD  # must be the approved PROD commit
+```
+
+Run `npm ci` in `frontend/` when `package-lock.json` changed since the last start. Then
+start it from `frontend/` with `npm run dev:prod` (port `5175`, proxies to `8085`).
+
+It can run from either folder:
+
+- **Main checkout** (`Fluxis-AI`), switched to the approved commit of `prod`. While the
+  PROD frontend runs there, that checkout must not change branch or files: the dev server
+  reloads them live. DEV and TEST work has to wait until it stops.
+- **Backup copy** (`prod\Fluxis-AI`), on branch `prod` at the approved commit. It keeps
+  the main checkout free for DEV and TEST.
+
+Record the commit served in the PROD evidence. This rule does not authorize any deployment
+or change in PROD: those still need the PO's explicit approval.
 
 ### Canonical project and volume names
 

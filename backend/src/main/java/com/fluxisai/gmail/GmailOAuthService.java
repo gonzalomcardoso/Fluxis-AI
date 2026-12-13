@@ -96,8 +96,9 @@ public class GmailOAuthService {
 
         if (!GmailOAuthScopes.containsBaseline(request.requestedScopes())) {
             throw new GmailCallbackRejectedException(
-                    GmailCallbackRejectionReason.MISSING_SCOPES,
-                    "OAuth authorization request is missing required Gmail permissions");
+                    GmailCallbackRejectionReason.MISSING_REQUESTED_SCOPES,
+                    "OAuth authorization request is missing required Gmail permissions",
+                    GmailScopeDiagnostics.requestedOnly(request.requestedScopes()));
         }
 
         String codeVerifier;
@@ -114,8 +115,9 @@ public class GmailOAuthService {
         List<String> grantedScopes = GmailOAuthScopes.normalize(tokens.scopes());
         if (!GmailOAuthScopes.containsBaseline(grantedScopes)) {
             throw new GmailCallbackRejectedException(
-                    GmailCallbackRejectionReason.MISSING_SCOPES,
-                    "Google did not grant required Gmail permissions");
+                    GmailCallbackRejectionReason.MISSING_GRANTED_SCOPES,
+                    "Google did not grant required Gmail permissions",
+                    new GmailScopeDiagnostics(request.requestedScopes(), tokens.scopes()));
         }
         GoogleUserInfo userInfo = googleOAuthClient.fetchUserInfo(tokens.accessToken());
 
