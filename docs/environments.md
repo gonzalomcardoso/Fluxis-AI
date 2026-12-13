@@ -82,7 +82,7 @@ Invoke-RestMethod http://localhost:8085/actuator/health
 
 Dev frontend: run `npm run dev` from `frontend/`; it proxies to port `8083`.
 Test frontend: run `npm run dev:test` from `frontend/`; it proxies to port `8084`.
-PROD frontend: run `npm run dev:prod` from `frontend/`; it proxies to port `8085`. Only from an approved commit: see [PROD frontend source](#prod-frontend-source).
+PROD frontend: run `npm run dev:prod` from `frontend/` of `C:\Users\pudre\Documents\GitHub\prod\Fluxis-AI`; it proxies to port `8085`. Only from an approved commit: see [PROD frontend source](#prod-frontend-source).
 
 Automated backend integration tests use Testcontainers and an ephemeral PostgreSQL instance; they do not connect to these manual Compose databases. Run `.\mvnw.cmd verify` from `backend/`.
 
@@ -110,7 +110,8 @@ Bootstrap is only for an empty users table. Reset and check require exactly one 
 
 ### PROD frontend source
 
-Approved by AF on 2026-12-11.
+Approved by AF on 2026-12-11. Folder aligned with Day 16 decision 7 (confirmed by the PO on
+2026-12-13).
 
 **Rule.** PROD serves only a frontend that matches a commit approved for PROD. This
 applies to every frontend change, not only to Gmail.
@@ -120,7 +121,12 @@ Uncommitted or unapproved changes in that folder reach PROD at once, and a front
 does not match the PROD backend can break the API contract (for example, a Zod schema that
 rejects the backend's response).
 
-Before starting the PROD frontend, in the folder it will run from:
+**Folder.** PROD runs only from `C:\Users\pudre\Documents\GitHub\prod\Fluxis-AI`, on
+branch `prod`: backend, `.env.prod` and frontend (Day 16, decision 7). The main checkout
+(`Fluxis-AI`) is for DEV and TEST only and never serves PROD, so DEV and TEST work there
+cannot reach PROD.
+
+Before starting the PROD frontend, in `prod\Fluxis-AI`:
 
 ```powershell
 git switch prod
@@ -132,13 +138,8 @@ git rev-parse --short HEAD  # must be the approved PROD commit
 Run `npm ci` in `frontend/` when `package-lock.json` changed since the last start. Then
 start it from `frontend/` with `npm run dev:prod` (port `5175`, proxies to `8085`).
 
-It can run from either folder:
-
-- **Main checkout** (`Fluxis-AI`), switched to the approved commit of `prod`. While the
-  PROD frontend runs there, that checkout must not change branch or files: the dev server
-  reloads them live. DEV and TEST work has to wait until it stops.
-- **Backup copy** (`prod\Fluxis-AI`), on branch `prod` at the approved commit. It keeps
-  the main checkout free for DEV and TEST.
+While the PROD frontend runs, `prod\Fluxis-AI` must not change branch or files: the dev
+server reloads them live.
 
 Record the commit served in the PROD evidence. This rule does not authorize any deployment
 or change in PROD: those still need the PO's explicit approval.
