@@ -8,7 +8,10 @@ public enum GmailCallbackRejectionReason {
     GOOGLE_ERROR("google_error"),
     MISSING_CODE_OR_STATE("missing_code_or_state"),
     INVALID_OR_CONSUMED_STATE("invalid_or_consumed_state"),
-    MISSING_SCOPES("missing_scopes"),
+    /** The saved authorization request did not ask for every baseline scope. */
+    MISSING_REQUESTED_SCOPES("missing_requested_scopes"),
+    /** Google's token response did not grant every baseline scope. */
+    MISSING_GRANTED_SCOPES("missing_granted_scopes"),
     EMAIL_NOT_VERIFIED("email_not_verified"),
     INVALID_GOOGLE_RESPONSE("invalid_google_response"),
     CONFLICT("conflict"),

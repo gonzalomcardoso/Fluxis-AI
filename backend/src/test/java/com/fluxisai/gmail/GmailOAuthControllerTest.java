@@ -224,15 +224,58 @@ class GmailOAuthControllerTest {
     }
 
     @Test
-    void missingScopesLogsOneWarning(CapturedOutput output) throws Exception {
+    void scopesNotGrantedByGoogleLogOneWarningWithTheScopeNames(CapturedOutput output) throws Exception {
         when(oauthService.completeAuthorization("auth-code", "state-value"))
                 .thenThrow(new GmailCallbackRejectedException(
-                        GmailCallbackRejectionReason.MISSING_SCOPES,
-                        "Google did not grant required Gmail permissions"));
+                        GmailCallbackRejectionReason.MISSING_GRANTED_SCOPES,
+                        "Google did not grant required Gmail permissions",
+                        new GmailScopeDiagnostics(
+                                GmailOAuthScopes.BASELINE,
+                                List.of(GmailOAuthScopes.EMAIL, GmailOAuthScopes.USERINFO_EMAIL,
+                                        GmailOAuthScopes.OPENID))));
 
         performCallback().andExpect(header().string("Location", ERROR_REDIRECT));
 
-        assertSingleRejection(output, "WARN", "reason=missing_scopes userId=" + USER_ID);
+        assertSingleRejection(output, "WARN", "reason=missing_granted_scopes "
+                + "requestedScopes=openid,email,gmail.metadata "
+                + "grantedScopes=email,userinfo.email,openid "
+                + "missingScopes=gmail.metadata userId=" + USER_ID);
+    }
+
+    @Test
+    void scopesMissingFromTheSavedRequestLogOneWarningWithTheScopeNames(CapturedOutput output) throws Exception {
+        when(oauthService.completeAuthorization("auth-code", "state-value"))
+                .thenThrow(new GmailCallbackRejectedException(
+                        GmailCallbackRejectionReason.MISSING_REQUESTED_SCOPES,
+                        "OAuth authorization request is missing required Gmail permissions",
+                        GmailScopeDiagnostics.requestedOnly(
+                                List.of(GmailOAuthScopes.OPENID, GmailOAuthScopes.EMAIL))));
+
+        performCallback().andExpect(header().string("Location", ERROR_REDIRECT));
+
+        assertSingleRejection(output, "WARN", "reason=missing_requested_scopes "
+                + "requestedScopes=openid,email "
+                + "grantedScopes=not_exchanged "
+                + "missingScopes=gmail.metadata userId=" + USER_ID);
+    }
+
+    @Test
+    void scopeRejectionNeverLogsValuesThatAreNotScopeNames(CapturedOutput output) throws Exception {
+        when(oauthService.completeAuthorization("auth-code", "state-value"))
+                .thenThrow(new GmailCallbackRejectedException(
+                        GmailCallbackRejectionReason.MISSING_GRANTED_SCOPES,
+                        "Google did not grant required Gmail permissions",
+                        new GmailScopeDiagnostics(
+                                GmailOAuthScopes.BASELINE,
+                                List.of("person@example.test", "ya29.synthetic-access-token",
+                                        "auth-code", "state-value"))));
+
+        performCallback().andExpect(header().string("Location", ERROR_REDIRECT));
+
+        assertSingleRejection(output, "WARN", "reason=missing_granted_scopes "
+                + "requestedScopes=openid,email,gmail.metadata grantedScopes=other "
+                + "missingScopes=openid,email,gmail.metadata");
+        assertThat(output.getAll()).doesNotContain("ya29");
     }
 
     @Test

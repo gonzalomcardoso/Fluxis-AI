@@ -90,7 +90,9 @@ public class GmailOAuthController {
             warnRejected(GmailCallbackRejectionReason.CONFLICT);
             return redirect("conflict");
         } catch (GmailCallbackRejectedException exception) {
-            warnRejected(exception.reason());
+            exception.scopes().ifPresentOrElse(
+                    scopes -> warnScopesRejected(exception.reason(), scopes),
+                    () -> warnRejected(exception.reason()));
             return redirect("error");
         } catch (GoogleOAuthException exception) {
             LOGGER.warn("Gmail OAuth callback rejected: reason={} errorCode={} userId={}",
@@ -108,6 +110,20 @@ public class GmailOAuthController {
 
     private void warnRejected(GmailCallbackRejectionReason reason) {
         LOGGER.warn("Gmail OAuth callback rejected: reason={} userId={}", reason.code(), userIdForLog());
+    }
+
+    /**
+     * Scope rejections also log what Fluxis asked for, what Google granted and which
+     * baseline scopes were missing. Scope names only, filtered by an allowlist.
+     */
+    private void warnScopesRejected(GmailCallbackRejectionReason reason, GmailScopeDiagnostics scopes) {
+        LOGGER.warn("Gmail OAuth callback rejected: reason={} requestedScopes={} grantedScopes={} "
+                        + "missingScopes={} userId={}",
+                reason.code(),
+                scopes.requestedForLog(),
+                scopes.grantedForLog(),
+                scopes.missingForLog(),
+                userIdForLog());
     }
 
     /**
