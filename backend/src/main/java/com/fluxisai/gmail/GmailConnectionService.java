@@ -3,8 +3,13 @@ package com.fluxisai.gmail;
 import com.fluxisai.audit.AuditEventService;
 import org.springframework.stereotype.Service;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Coordinates remote Google revocation and local credential cleanup.
@@ -12,17 +17,22 @@ import java.util.Optional;
 @Service
 public class GmailConnectionService {
 
+    private static final Logger LOGGER = LoggerFactory.getLogger(GmailConnectionService.class);
+
     private final ConnectedAccountService connectedAccounts;
     private final GoogleOAuthClient googleOAuthClient;
     private final AuditEventService audit;
+    private final GmailSyncDataCleaner syncData;
 
     public GmailConnectionService(
             ConnectedAccountService connectedAccounts,
             GoogleOAuthClient googleOAuthClient,
-            AuditEventService audit) {
+            AuditEventService audit,
+            GmailSyncDataCleaner syncData) {
         this.connectedAccounts = connectedAccounts;
         this.googleOAuthClient = googleOAuthClient;
         this.audit = audit;
+        this.syncData = syncData;
     }
 
     public GmailDisconnectResult disconnectCurrentUser() {
@@ -34,7 +44,7 @@ public class GmailConnectionService {
             restoreInterruptIfNeeded(exception);
             result = GmailDisconnectResult.CREDENTIAL_READ_ERROR;
             cleanupOrThrow(result, exception);
-            audit.record("GMAIL_DISCONNECT", "GMAIL", null, "DISCONNECT", details(result));
+            audit.record("GMAIL_DISCONNECT", "GMAIL", null, "DISCONNECT", disconnectDetails(result));
             return result;
         }
 
@@ -45,8 +55,26 @@ public class GmailConnectionService {
             result = revoke(tokens.get());
         }
 
-        audit.record("GMAIL_DISCONNECT", "GMAIL", null, "DISCONNECT", details(result));
+        audit.record("GMAIL_DISCONNECT", "GMAIL", null, "DISCONNECT", disconnectDetails(result));
         return result;
+    }
+
+    /**
+     * D2-A, after the local credential cleanup: the synced metadata of the connection is
+     * deleted. A failure here does not undo the disconnect: the records stay hidden
+     * ({@code REVOKED}) and the next connection deletes them before anything is shown.
+     */
+    private Map<String, Object> disconnectDetails(GmailDisconnectResult result) {
+        Map<String, Object> details = new LinkedHashMap<>(details(result));
+        try {
+            Optional<UUID> connectionId = connectedAccounts.currentUserConnectionId();
+            details.put("emailRecordsDeleted", connectionId.map(syncData::deleteForConnection).orElse(0));
+        } catch (RuntimeException exception) {
+            restoreInterruptIfNeeded(exception);
+            LOGGER.warn("Gmail disconnect: synced metadata could not be deleted ({})", exception.getClass().getSimpleName());
+            details.put("emailRecordsDeletion", "FAILED");
+        }
+        return details;
     }
 
     private GmailDisconnectResult revoke(OAuthTokens tokens) {

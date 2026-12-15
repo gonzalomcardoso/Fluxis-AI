@@ -23,16 +23,19 @@ public class ConnectedAccountService {
     private final TokenEncryptionService encryption;
     private final CurrentUser currentUser;
     private final AuditEventService audit;
+    private final GmailSyncDataCleaner syncData;
 
     public ConnectedAccountService(
             ConnectedAccountRepository accounts,
             TokenEncryptionService encryption,
             CurrentUser currentUser,
-            AuditEventService audit) {
+            AuditEventService audit,
+            GmailSyncDataCleaner syncData) {
         this.accounts = accounts;
         this.encryption = encryption;
         this.currentUser = currentUser;
         this.audit = audit;
+        this.syncData = syncData;
     }
 
     @Transactional
@@ -90,6 +93,12 @@ public class ConnectedAccountService {
                     encryption.keyVersion());
         }
 
+        // D2-A: a connection made after REVOKED always starts empty, even if deleting the
+        // records at disconnect time failed. Same transaction as the save.
+        if (previousStatus == ConnectedAccountStatus.REVOKED) {
+            syncData.deleteForConnection(account.getId());
+        }
+
         ConnectedAccount saved = accounts.save(account);
         // Same transaction as the save: the event exists only if the connection does.
         audit.record("GMAIL_CONNECT", "GMAIL", saved.getId(), "CONNECT", connectDetails(
@@ -135,6 +144,14 @@ public class ConnectedAccountService {
                 .map(this::decrypt);
     }
 
+    /** Id of the current user's connection, whatever its status. */
+    @Transactional(readOnly = true)
+    public Optional<UUID> currentUserConnectionId() {
+        return accounts
+                .findByUserIdAndProvider(currentUser.id(), ConnectedAccountProvider.GOOGLE)
+                .map(ConnectedAccount::getId);
+    }
+
     @Transactional
     public void disconnectCurrentUser() {
         accounts
@@ -146,9 +163,9 @@ public class ConnectedAccountService {
     }
 
     /**
-     * Not called yet on purpose: Day 17 token refresh will call it when Google
-     * rejects the stored refresh token. It keeps the Google identity, clears
-     * the credentials and leaves the UI showing "Reautorizar Google".
+     * Keeps the Google identity, clears the credentials and leaves the UI showing
+     * "Reautorizar Google". The token refresh of the sync does the same on
+     * {@code invalid_grant} (see {@link GmailAccessTokenService}).
      */
     @Transactional
     public void requireReauthorizationForCurrentUser() {
@@ -182,7 +199,7 @@ public class ConnectedAccountService {
                 account.getGrantedScopes());
     }
 
-    private static String associatedData(UUID userId, String providerAccountId) {
+    static String associatedData(UUID userId, String providerAccountId) {
         return "fluxis:gmail-oauth:" + userId + ":" + providerAccountId;
     }
 }

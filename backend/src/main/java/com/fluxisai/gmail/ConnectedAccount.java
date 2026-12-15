@@ -135,6 +135,27 @@ public class ConnectedAccount {
         this.providerAccountId = providerAccountId;
     }
 
+    /**
+     * Stores the result of a token refresh. A refresh response without a refresh token
+     * keeps the stored one: an absent value never overwrites a valid one.
+     */
+    public void refreshTokens(
+            String accessTokenEncrypted,
+            String refreshTokenEncrypted,
+            OffsetDateTime tokenExpiresAt,
+            int encryptionKeyVersion) {
+        if (this.status != ConnectedAccountStatus.CONNECTED) {
+            throw new IllegalStateException("Only a connected account can store refreshed tokens");
+        }
+        if (accessTokenEncrypted == null || refreshTokenEncrypted == null) {
+            throw new IllegalArgumentException("Refreshed credentials are required");
+        }
+        this.accessTokenEncrypted = accessTokenEncrypted;
+        this.refreshTokenEncrypted = refreshTokenEncrypted;
+        this.tokenExpiresAt = tokenExpiresAt;
+        this.encryptionKeyVersion = encryptionKeyVersion;
+    }
+
     public void revoke() {
         this.status = ConnectedAccountStatus.REVOKED;
         this.accessTokenEncrypted = null;
@@ -144,9 +165,9 @@ public class ConnectedAccount {
     }
 
     /**
-     * Prepared for Day 17 token refresh: when Google rejects the refresh token
-     * (for example {@code invalid_grant}), the connection keeps its identity
-     * but drops unusable credentials until the user authorizes again.
+     * Called by the token refresh when Google rejects the refresh token
+     * ({@code invalid_grant}): the connection keeps its identity but drops
+     * unusable credentials until the user authorizes again.
      */
     public void requireReauthorization() {
         if (this.status != ConnectedAccountStatus.CONNECTED) {
