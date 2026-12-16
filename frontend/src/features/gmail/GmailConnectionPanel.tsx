@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router'
 import { Alert } from '@/components/ui/Alert'
 import { Button } from '@/components/ui/Button'
 import { apiUrl } from '@/lib/api-client'
+import { GmailSyncSection } from './GmailSyncSection'
 import { useDisconnectGmail, useGmailConnection } from './gmail.queries'
 import type { GmailDisconnectResult } from './gmail.types'
 
@@ -126,6 +127,8 @@ export function GmailConnectionPanel() {
           )}
         </dl>
       ) : <p className="mt-4 text-sm text-slate-500">No hay ninguna cuenta de Google conectada.</p>}
+      {/* REVOKED has no synced data (deleted on disconnect); REAUTH_REQUIRED keeps it, read-only. */}
+      {current && current.status !== 'REVOKED' && <GmailSyncSection canSync={current.status === 'CONNECTED'} />}
     </section>
   )
 }

@@ -23,4 +23,15 @@ public class GoogleOAuthClientConfiguration {
 
         return new RestClientGoogleOAuthClient(restClient, properties, Clock.systemUTC());
     }
+
+    @Bean
+    GmailApiClient gmailApiClient() {
+        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
+        requestFactory.setConnectTimeout(Duration.ofSeconds(5));
+        requestFactory.setReadTimeout(Duration.ofSeconds(10));
+
+        return new RestClientGmailApiClient(RestClient.builder()
+                .requestFactory(requestFactory)
+                .build());
+    }
 }

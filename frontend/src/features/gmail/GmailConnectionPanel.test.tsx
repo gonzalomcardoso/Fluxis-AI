@@ -16,6 +16,11 @@ vi.mock('./gmail.queries', () => ({
   useGmailConnection: vi.fn(),
 }))
 
+// The sync section has its own tests (GmailSyncSection.test.tsx).
+vi.mock('./GmailSyncSection', () => ({
+  GmailSyncSection: ({ canSync }: { canSync: boolean }) => <div data-testid="gmail-sync-section" data-can-sync={String(canSync)} />,
+}))
+
 vi.mock('@/lib/api-client', () => ({
   apiUrl: (path: string) => `/api${path}`,
 }))
@@ -234,6 +239,25 @@ describe('GmailConnectionPanel', () => {
 
   it('rejects an unknown connection status', () => {
     expect(gmailConnectionStatusSchema.safeParse({ ...connection('CONNECTED'), status: 'DELETED' }).success).toBe(false)
+  })
+
+  it.each([
+    ['CONNECTED', 'true'],
+    ['REAUTH_REQUIRED', 'false'],
+  ] as const)('shows the sync section for a %s account (can sync: %s)', (status, canSync) => {
+    mockedUseGmailConnection.mockReturnValue({ isPending: false, isError: false, data: connection(status) } as never)
+
+    render(<MemoryRouter><GmailConnectionPanel /></MemoryRouter>)
+
+    expect(screen.getByTestId('gmail-sync-section')).toHaveAttribute('data-can-sync', canSync)
+  })
+
+  it('hides the sync section after the account is revoked', () => {
+    mockedUseGmailConnection.mockReturnValue({ isPending: false, isError: false, data: connection('REVOKED') } as never)
+
+    render(<MemoryRouter><GmailConnectionPanel /></MemoryRouter>)
+
+    expect(screen.queryByTestId('gmail-sync-section')).not.toBeInTheDocument()
   })
 
   it('rejects unknown disconnect results from the API', () => {

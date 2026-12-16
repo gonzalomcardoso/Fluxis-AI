@@ -37,6 +37,7 @@ class ConnectedAccountServiceTest {
     private TokenEncryptionService encryption;
     private CurrentUser currentUser;
     private AuditEventService audit;
+    private GmailSyncDataCleaner syncData;
     private ConnectedAccountService service;
 
     @BeforeEach
@@ -45,7 +46,8 @@ class ConnectedAccountServiceTest {
         encryption = new TokenEncryptionService(KEY, 1);
         currentUser = mock(CurrentUser.class);
         audit = mock(AuditEventService.class);
-        service = new ConnectedAccountService(accounts, encryption, currentUser, audit);
+        syncData = mock(GmailSyncDataCleaner.class);
+        service = new ConnectedAccountService(accounts, encryption, currentUser, audit, syncData);
         when(currentUser.id()).thenReturn(userId);
     }
 

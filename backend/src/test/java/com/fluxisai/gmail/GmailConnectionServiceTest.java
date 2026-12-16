@@ -22,6 +22,7 @@ class GmailConnectionServiceTest {
     private ConnectedAccountService connectedAccounts;
     private GoogleOAuthClient googleOAuthClient;
     private AuditEventService audit;
+    private GmailSyncDataCleaner syncData;
     private GmailConnectionService service;
 
     @BeforeEach
@@ -29,7 +30,8 @@ class GmailConnectionServiceTest {
         connectedAccounts = mock(ConnectedAccountService.class);
         googleOAuthClient = mock(GoogleOAuthClient.class);
         audit = mock(AuditEventService.class);
-        service = new GmailConnectionService(connectedAccounts, googleOAuthClient, audit);
+        syncData = mock(GmailSyncDataCleaner.class);
+        service = new GmailConnectionService(connectedAccounts, googleOAuthClient, audit, syncData);
     }
     @Test
     void revokesRefreshTokenAndAlwaysCleansLocally() {
@@ -41,7 +43,7 @@ class GmailConnectionServiceTest {
         verify(googleOAuthClient).revokeToken("refresh");
         verify(connectedAccounts).disconnectCurrentUser();
         verify(audit).record("GMAIL_DISCONNECT", "GMAIL", null, "DISCONNECT",
-                java.util.Map.of("result", "REMOTE_REVOCATION_CONFIRMED"));
+                java.util.Map.of("result", "REMOTE_REVOCATION_CONFIRMED", "emailRecordsDeleted", 0));
     }
 
     @Test
@@ -54,7 +56,7 @@ class GmailConnectionServiceTest {
         verify(googleOAuthClient).revokeToken("access");
         verify(connectedAccounts).disconnectCurrentUser();
         verify(audit).record("GMAIL_DISCONNECT", "GMAIL", null, "DISCONNECT",
-                java.util.Map.of("result", "REMOTE_REVOCATION_CONFIRMED"));
+                java.util.Map.of("result", "REMOTE_REVOCATION_CONFIRMED", "emailRecordsDeleted", 0));
     }
 
     @Test
@@ -68,7 +70,7 @@ class GmailConnectionServiceTest {
 
         verify(connectedAccounts).disconnectCurrentUser();
         verify(audit).record("GMAIL_DISCONNECT", "GMAIL", null, "DISCONNECT",
-                java.util.Map.of("result", "REMOTE_REVOCATION_UNCONFIRMED"));
+                java.util.Map.of("result", "REMOTE_REVOCATION_UNCONFIRMED", "emailRecordsDeleted", 0));
     }
 
     @Test
@@ -81,7 +83,7 @@ class GmailConnectionServiceTest {
         verify(googleOAuthClient, never()).revokeToken(org.mockito.ArgumentMatchers.anyString());
         verify(connectedAccounts).disconnectCurrentUser();
         verify(audit).record("GMAIL_DISCONNECT", "GMAIL", null, "DISCONNECT",
-                java.util.Map.of("result", "CREDENTIALS_ABSENT"));
+                java.util.Map.of("result", "CREDENTIALS_ABSENT", "emailRecordsDeleted", 0));
     }
 
     @Test
@@ -94,7 +96,7 @@ class GmailConnectionServiceTest {
         verify(connectedAccounts).disconnectCurrentUser();
         // Since it's a RuntimeException, it logs the failure
         verify(audit).record("GMAIL_DISCONNECT", "GMAIL", null, "DISCONNECT",
-                java.util.Map.of("result", "CREDENTIAL_READ_ERROR"));
+                java.util.Map.of("result", "CREDENTIAL_READ_ERROR", "emailRecordsDeleted", 0));
     }
 
     @Test

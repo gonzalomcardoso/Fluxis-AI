@@ -1,7 +1,10 @@
 # Day 17 — Gmail metadata synchronization
 
-**Status:** Phase 1 delivered by AD for review (2026-12-10). Phase 2 waits for the PO
-decisions in section 4. Functional approval belongs to AF and the PO.
+**Status:** Phase 1 merged into `dev` (PR #28). Phase 2 implemented by AD after the PO
+approved D1–D7 and E1, committed as `abd6fe0` on `feat/day17-phase2`, and **tested in DEV by
+AT on 2026-12-14, 2026-12-15 and 2026-12-16: all cases OK** (section 9.6). V18 is applied in
+DEV only (2026-12-14 17:03:43 UTC, PO authorization); TEST and PROD wait for their own
+authorization. Functional approval belongs to AF and the PO.
 
 Scope (roadmap, Day 17): paginated metadata sync, no duplicates, retention policy;
 `email_records` populated without importing the whole mailbox. No bodies, no attachments,
@@ -12,7 +15,7 @@ no new scopes (`gmail.metadata` only).
 | Phase | Content | Status |
 |---|---|---|
 | 1 | Connect audit event; reduced `REVOKED` response; proposals for identity, uniqueness, disconnection, retention and V18 | Delivered, see sections 2–5 |
-| 2 | `email_records` persistence, paginated sync, V18 script, token refresh, minimal sync UI, tests | Waiting for the PO decisions D1–D7 |
+| 2 | `email_records` persistence, paginated sync, V18 script, token refresh, minimal sync UI, tests; case 8 (`REAUTH_REQUIRED`) moved here by AF | Implemented (`abd6fe0`), automated tests green; V18 applied in DEV only; AT cases in DEV all OK (section 9.6) |
 | 3 | Disconnect confirmation (reloads the status when it opens: a second tab can show a revoked connection as connected, DEV 2026-12-11 13:13:46), OAuth history regression test, panel location proposal, sync audit proposal, PROD observations, docs and checklist | Not started |
 
 ## 2. Priority tasks of 8 December (done)
@@ -340,88 +343,22 @@ on `connected_accounts`:
 - The row stores `provider_account_id`; if it differs from the connection's current one the
   state is ignored and recreated, so a previous identity's `historyId` is never reused.
 
-## 5. V18 draft (not a migration file yet)
+## 5. V18 (final script)
 
-The script below is a **draft for review**. It is not in `db/migration`: Flyway would apply
-it to every environment and to the test database. AD writes the final
-`V18__create_email_records_and_gmail_sync_states.sql` after D1–D7; the PO reviews and runs
-it.
+The draft that was here is replaced by the final script, written after the PO decisions of
+2026-12-14:
 
-```sql
--- Draft V18, options D1, D2-A, D4 (minimal + headers) and D7.
-CREATE TABLE email_records (
-    id UUID PRIMARY KEY,
-    connected_account_id UUID NOT NULL
-        REFERENCES connected_accounts (id) ON DELETE CASCADE,
-    provider_account_id VARCHAR(255) NOT NULL,
-    gmail_message_id VARCHAR(64) NOT NULL,
-    gmail_thread_id VARCHAR(64) NOT NULL,
-    internal_date TIMESTAMPTZ NOT NULL,
-    from_address VARCHAR(320),
-    from_name VARCHAR(255),
-    subject VARCHAR(998),
-    gmail_label_ids TEXT[] NOT NULL DEFAULT '{}',
-    synced_at TIMESTAMPTZ NOT NULL,
-    CONSTRAINT ux_email_records_account_identity_message
-        UNIQUE (connected_account_id, provider_account_id, gmail_message_id)
-);
+- Script: `backend/src/main/resources/db/migration/V18__create_email_records_and_gmail_sync_states.sql`.
+- Pre-checks, post-checks, rollback and the dependency review requested by AF:
+  [docs/migrations/V18-email-records-and-gmail-sync-states.md](migrations/V18-email-records-and-gmail-sync-states.md).
 
--- List per connection and identity, newest first; also serves the retention purge.
-CREATE INDEX ix_email_records_account_identity_date
-    ON email_records (connected_account_id, provider_account_id, internal_date DESC);
--- Retention purge across all connections.
-CREATE INDEX ix_email_records_internal_date ON email_records (internal_date);
+Changes from the draft: named constraints (as in V17), and `last_mode` and `last_deleted`
+in `gmail_sync_states`. The draft's rollback "restore the pre-V18 backup after syncs" is
+**withdrawn**: the PO decided that V18 is rolled back only by dropping the two new tables
+and deleting the V18 row of `flyway_schema_history`, and that the full backup is never
+restored in PROD.
 
-CREATE TABLE gmail_sync_states (
-    connected_account_id UUID PRIMARY KEY
-        REFERENCES connected_accounts (id) ON DELETE CASCADE,
-    provider_account_id VARCHAR(255) NOT NULL,
-    status VARCHAR(20) NOT NULL DEFAULT 'IDLE'
-        CHECK (status IN ('IDLE', 'RUNNING', 'SUCCEEDED', 'FAILED')),
-    history_id VARCHAR(32),
-    started_at TIMESTAMPTZ,
-    finished_at TIMESTAMPTZ,
-    last_success_at TIMESTAMPTZ,
-    last_processed INTEGER NOT NULL DEFAULT 0 CHECK (last_processed >= 0),
-    last_inserted INTEGER NOT NULL DEFAULT 0 CHECK (last_inserted >= 0),
-    last_duplicates INTEGER NOT NULL DEFAULT 0 CHECK (last_duplicates >= 0),
-    last_errors INTEGER NOT NULL DEFAULT 0 CHECK (last_errors >= 0),
-    last_limit_reached BOOLEAN NOT NULL DEFAULT FALSE,
-    last_error_code VARCHAR(40),
-    updated_at TIMESTAMPTZ NOT NULL,
-    CONSTRAINT ck_gmail_sync_states_running_started
-        CHECK (status <> 'RUNNING' OR started_at IS NOT NULL)
-);
-```
-
-Design notes:
-
-- **Concurrency.** A sync starts with a conditional update
-  (`status <> 'RUNNING' OR started_at < now() - interval '10 minutes'`). If no row is
-  updated, the endpoint answers `409` («Ya hay una sincronización en curso») without calling
-  Google. The 10-minute lease frees a run left `RUNNING` by a crash.
-- **Not syncable.** `REVOKED` or `REAUTH_REQUIRED`: the endpoint answers `409` before any
-  Google call.
-- **`last_error_code`** holds a stable code (`GMAIL_RATE_LIMITED`, `GMAIL_UNAVAILABLE`,
-  `REAUTH_REQUIRED`, …), never a Google message.
-- **Header lengths.** `subject VARCHAR(998)` is the RFC 5322 line limit; longer values are
-  truncated in code.
-
-Effect on existing data: two new empty tables; no change to existing tables or rows.
-
-Pre-checks (PO): Flyway at 17 and successful; backup taken (same procedure as V15–V17);
-`connected_accounts` row count recorded.
-
-Post-checks (PO): Flyway at 18; both tables exist with the constraint
-`ux_email_records_account_identity_message`; 0 rows in both; `connected_accounts` count
-unchanged; backend healthy.
-
-Rollback: the tables are new and empty right after the migration. Before any sync:
-`DROP TABLE gmail_sync_states; DROP TABLE email_records;` and delete the V18 row from
-`flyway_schema_history`, with the previous backend image. After syncs: restore the
-pre-V18 backup (the synced metadata can be fetched again from Gmail).
-
-## 6. Token refresh (Phase 2 design)
+## 6. Token refresh (implemented in Phase 2)
 
 - Refresh only inside a sync, when the access token is expired (with a short margin) or
   Gmail answers `401`. No scheduled refresh.
@@ -434,16 +371,23 @@ pre-V18 backup (the synced metadata can be fetched again from Gmail).
 - Concurrency: the refresh reads and writes the connection row under a row lock
   (`SELECT … FOR UPDATE`), so two refreshes cannot overwrite each other.
 
-## 7. Sync audit (section 8 of the brief, proposal)
+## 7. Sync audit (approved as E1, implemented in Phase 2)
 
 One `GMAIL_SYNC` / `SYNC` event per run, `entity_id` = connection id, details: `mode`
 (`FULL` / `INCREMENTAL`), `result` (`SUCCEEDED` / `FAILED`), `processed`, `inserted`,
 `duplicates`, `errors`, `limitReached`, `errorCode`. No subjects, senders, message ids or
-content. Needs AF/PO approval before implementation.
+content. Approved by the PO as E1 (2026-12-14); implemented with two more counts, `expired`
+and `skipped`, and `historyReset` (section 9.2).
 
-## 8. Decisions requested
+## 8. Decisions
 
-| Id | Question | AD recommendation |
+**Confirmed by the PO on 2026-12-14**, as recommended below, with the functional acceptance of
+AF (2026-12-13). Details the PO added: D2-A accepted expressly, including the irreversible
+deletion of a connection's synced metadata when it is disconnected (nothing is deleted in
+`REAUTH_REQUIRED`); D3 and D5 configurable in DEV and TEST to test expiry and paging by
+hand; D4 sender and subject never in logs, audit or evidence.
+
+| Id | Question | AD recommendation (approved) |
 |---|---|---|
 | D1 | Unique key `(connected_account_id, provider_account_id, gmail_message_id)` | Approve |
 | D2 | Records on disconnect / identity change | A: delete on disconnect |
@@ -453,3 +397,284 @@ content. Needs AF/PO approval before implementation.
 | D6 | Scheduled local purge | Approve a daily purge |
 | D7 | Sync state storage | New table `gmail_sync_states` |
 | E1 | Sync audit event (section 7) | Approve |
+
+## 9. Phase 2 (implemented 2026-12-14)
+
+Branch `feat/day17-phase2`, commit `abd6fe0`. No environment operation and no git by AD.
+**V18 is applied in DEV only** (2026-12-14 17:03:43 UTC, run by the PO); building a backend
+image from this branch applies it on startup in any other environment (see the warning in
+the V18 document).
+
+### 9.1 API
+
+| Method and path | Result |
+|---|---|
+| `POST /api/gmail/sync` (session + CSRF) | Runs one sync and returns the counts (`200`, `status` `SUCCEEDED` or `FAILED` with a stable `errorCode`). `409` with `code` `NOT_CONNECTED`, `REAUTH_REQUIRED` or `SYNC_IN_PROGRESS` before any Google call |
+| `GET /api/gmail/sync/status` (session) | Last run of the current connection and identity, stored count, cap and window. `204` without a connection or when `REVOKED` |
+
+Responses carry counts, modes, dates and codes only: never message ids, senders, subjects or
+tokens.
+
+### 9.2 Behavior per decision
+
+| Decision | Implementation |
+|---|---|
+| D1 | `INSERT … ON CONFLICT … DO NOTHING` on `ux_email_records_account_identity_message`. Every read and count filters by connection **and** current `provider_account_id`. Before reading Gmail, a run checks which message ids are already stored and does not read them again |
+| D2-A | Disconnect: after the local credential cleanup, the records and the sync state of the connection are deleted (`GMAIL_DISCONNECT` details: `emailRecordsDeleted` count, or `emailRecordsDeletion: FAILED`, which does not undo the disconnect). Any new connection after `REVOKED` deletes leftovers in the same transaction, so it always starts empty. A run deletes leftovers of another identity before importing. `REAUTH_REQUIRED` keeps the records (visible, no sync) |
+| D3 | 90 days by `internal_date`. Older messages are never stored; expired records are deleted at the start of every run and by the daily purge. DEV/TEST: `GMAIL_SYNC_RETENTION_DAYS` |
+| D4 | Message id, thread id, `internal_date`, label ids, `From` split into `from_address` / `from_name`, `Subject` (cut to the column length in characters). Gmail's snippet is never read into the model |
+| D5 | At most 200 message ids per run (DEV/TEST: `GMAIL_SYNC_MAX_MESSAGES_PER_RUN`; hard max 500, the backend does not start above it). Page size 100 (DEV/TEST: `GMAIL_SYNC_PAGE_SIZE`). PROD's Compose passes neither, so PROD stays at 200 and 100. Synchronous request |
+| D6 | `GmailRetentionPurgeJob`, daily at 03:30 UTC (`app.gmail.retention-purge.cron`). Local `DELETE` only; no Google call, no token refresh. Logs the deleted count only |
+| D7 | `gmail_sync_states`: a run starts with one conditional upsert; a second run gets `409 SYNC_IN_PROGRESS` without calling Google. A run left `RUNNING` (crash) is taken over after a 10-minute lease. The `history_id` of another identity is dropped in the same statement |
+| E1 | One `GMAIL_SYNC / SYNC` event per run, `entity_id` = connection id. Details: `result`, `mode`, `processed`, `inserted`, `duplicates`, `deleted`, `expired`, `skipped`, `errors`, `limitReached`, `historyReset` and `errorCode` when failed |
+
+Modes:
+
+- **FULL** (first run, or history expired at Google): reads the mailbox `historyId` first,
+  then pages through `messages.list`, newest first, until the cap, the end of the mailbox or
+  a page whose messages are all older than the window. If the cap stops it with more
+  messages left, `limitReached = true` and older messages are never imported.
+- **INCREMENTAL**: `history.list` from the stored `historyId`; messages deleted in Gmail are
+  deleted locally; new ones are imported up to the cap. If the cap is reached, the
+  `historyId` is not advanced, so the next run continues (already stored ones are not read
+  again). A `404` from Google (history expired) falls back to FULL with
+  `historyReset = true`.
+
+Known limit: label changes on messages already stored are not tracked yet (only
+added/deleted messages). Labels are Day 18.
+
+### 9.3 Token refresh and case 8 (`REAUTH_REQUIRED`)
+
+- Refresh only inside a sync: when the stored token expires within 60 s, or on the first
+  `401` from Gmail in a run (then the call is retried once). No scheduled refresh.
+- The connection row is locked (`SELECT … FOR UPDATE`) during the refresh. If another run
+  already stored a newer valid token, it is reused without calling Google.
+- `invalid_grant`, or no stored refresh token → the connection moves to `REAUTH_REQUIRED`
+  (credentials cleared, identity and records kept) and the run ends `FAILED` with
+  `REAUTH_REQUIRED`. The panel then shows «Reautorización necesaria» and
+  «Reautorizar Google»; the sync button is hidden.
+- `429`, `5xx` and network errors at the token endpoint: the connection does not change; the
+  run ends with `TOKEN_REFRESH_UNAVAILABLE`.
+- A refresh response without a new refresh token keeps the stored one.
+
+### 9.4 Errors and logs
+
+| `errorCode` | Cause | Connection |
+|---|---|---|
+| `REAUTH_REQUIRED` | Google rejected the refresh token | → `REAUTH_REQUIRED` |
+| `GMAIL_RATE_LIMITED` | `429`, or `403` with a rate-limit reason | Unchanged |
+| `GMAIL_UNAVAILABLE` | `5xx` or network | Unchanged |
+| `GMAIL_NOT_AVAILABLE_FOR_ACCOUNT` | `400 failedPrecondition` (for example a Google account without Gmail, Day 16 observation 4) | Unchanged |
+| `GMAIL_FORBIDDEN`, `GMAIL_UNAUTHORIZED`, `GMAIL_REQUEST_FAILED` | Other Gmail answers | Unchanged |
+| `TOKEN_REFRESH_UNAVAILABLE`, `TOKEN_REFRESH_FAILED` | Token endpoint failure other than `invalid_grant` | Unchanged |
+| `INTERNAL_ERROR` | Unexpected backend error (the request also answers `500`) | Unchanged |
+
+A failed run keeps the records stored before the failure and does not advance the
+`historyId`. One message that cannot be read is counted in `errors` and the run continues;
+a message deleted before it is read is counted in `skipped`.
+
+Each run writes one INFO line, counts and codes only:
+
+```
+Gmail sync finished: result=SUCCEEDED mode=FULL processed=… inserted=… duplicates=… deleted=… expired=… skipped=… errors=… limitReached=… errorCode=none userId=<Fluxis user UUID>
+```
+
+`userId` is the same internal id as in the callback rejection lines (section 2.4).
+
+### 9.5 Automated evidence (AD, 2026-12-14)
+
+| Suite | Result |
+|---|---|
+| Backend `.\mvnw.cmd verify` | `BUILD SUCCESS`: 193 unit tests and 80 integration tests, 0 failures (before phase 2: 163 and 59) |
+| `GmailSyncServiceIT` (PostgreSQL 18 + V18, fake mailbox) | 21 tests: cap, no duplicates, unique constraint, incremental add/delete, history `404` fallback, window, expiry at start and daily purge, other identity, refresh before expiry, refresh on `401`, refresh reused, `invalid_grant` → `REAUTH_REQUIRED` with records kept, transient failure keeps `historyId`, unreadable message, lease and takeover, `REVOKED` refused, disconnect deletes, reconnect after `REVOKED` starts empty, audit and logs without message data, cascade from `connected_accounts` |
+| `RestClientGmailApiClientTest` | 17 tests: requests, strict encoding of page tokens, snippet not mapped, history parsing, error classification without the response body, network failure |
+| `GmailSyncControllerTest`, `GmailHeaderValuesTest`, `GmailSyncPropertiesTest` | API, CSRF, `409` codes; header parsing and truncation; limits (max 500) |
+| Frontend | Vitest 49/49 (9 new: sync section and panel), ESLint, `tsc` and build OK |
+
+### 9.6 AT cases in DEV (all OK; results at the end of this section)
+
+Sequence agreed by the PO on 2026-12-14 for a manual run with low limits.
+
+**Preconditions (PO):**
+
+- V18 applied in DEV (post-checks of the V18 document OK) and `env-dev` rebuilt.
+- In `.env.dev`: `GMAIL_SYNC_MAX_MESSAGES_PER_RUN=5` and `GMAIL_SYNC_PAGE_SIZE=2`.
+  `compose.dev.yaml` passes both (defaults 200 and 100); the backend refuses to start with a
+  cap above 500.
+- The DEV test mailbox holds about 10 messages, sent by the PO from the send-only account.
+- One DEV test account connected in Fluxis; frontend on `5173`.
+
+**Evidence rules:** counts, statuses, codes and masked ids only. **Never** a subject, a
+sender, a message id or a token, also not in screenshots.
+
+**Responsibilities:**
+
+| Activity | Owner |
+|---|---|
+| Preparing and sending the test messages in Google | PO |
+| Permanently deleting messages in Google (S4: the message AT indicates) | PO |
+| Google clicks: «Conectar Google» / «Reautorizar Google» and the Google consent screen (8b, S8) | PO |
+| Confirming the moment of «Desconectar» (S7) | PO |
+| Changing and restoring `.env.dev` | PO |
+| Docker operations in DEV | PO |
+| Functional cases in Fluxis: syncing, checking the panel and the results; «Desconectar» in S7 after the PO confirms | AT |
+| Checking the Fluxis log | AT |
+| Preparing queries Q-A to Q-D | AD (below) |
+| Running queries on the real database | PO. AD does not connect to or query real databases |
+
+**Order, in two days:**
+
+| Day | Cases | Why |
+|---|---|---|
+| 1 | S1 + S2 → S3 → S4 → S5 → 8 → 8b | Cases 8 and 8b need the stored messages, which S7 deletes |
+| 2, more than 24 h after the test messages were sent | S6 → S7 → S8 → S9 | With a cap of 5, the stored messages are the most recent ones. On day 1 they are all less than a day old, so a 1-day window would expire nothing (`expired` 0) |
+
+| Step | Case | Steps | Expected |
+|---|---|---|---|
+| 1 | S1 + S2. First sync and cap | AT: «Sincronizar ahora» | Exactly 5 messages imported («Mensajes guardados» 5); message «Sincronización completada: 5 mensajes nuevos. Se han importado los 5 mensajes más recientes; los anteriores no se importan.»; never more than 5. Q-B: `GMAIL_SYNC` `SUCCEEDED`, `mode` `FULL`, `processed` 5, `inserted` 5, `limitReached` true. Q-A: 5 rows. Paging (see note 1) |
+| 2 | S3. No duplicates | AT: sync again with no new mail | 0 new messages; `mode` `INCREMENTAL`; Q-A count unchanged (5); Q-C: 0 duplicate keys |
+| 3 | S4. Incremental | AT tells the PO which message to delete: one of the 5 stored ones, which existed before the new one is sent (see note 3). PO: sends one new message, and **permanently deletes** that message (delete, then empty the trash: moving it to the trash only changes a label and Gmail reports no deletion). AT: sync | 1 new message; Q-B `inserted` 1 and `deleted` 1; «Mensajes guardados» unchanged (5) |
+| 4 | S5. Concurrency | AT: two tabs, «Sincronizar ahora» in both at once | One succeeds, the other shows «Ya hay una sincronización en curso.»; one new `GMAIL_SYNC` event in Q-B |
+| 5 | 8. `REAUTH_REQUIRED` (moved from phase 1) | PO: removes «Fluxis AI» at myaccount.google.com/connections **only for the DEV test account** (never an account used in TEST or PROD: the Google project is shared, Day 16 decision 6). AT: «Sincronizar ahora» | Message «Google ya no permite el acceso a esta cuenta. Reautoriza Google para volver a sincronizar.»; panel «Reautorización necesaria» with «Reautorizar Google» and no sync button; «Mensajes guardados» unchanged. Q-B: `GMAIL_SYNC` `FAILED`, `errorCode` `REAUTH_REQUIRED`. Q-D: last run `FAILED` / `REAUTH_REQUIRED` |
+| 6 | 8b. Reauthorize | PO: «Reautorizar Google» and the Google consent with the same account. AT: sync and check | Q-B: `GMAIL_CONNECT` with `connection` `REAUTHORIZED`; stored messages kept; sync `INCREMENTAL` (or `FULL` with `historyReset` true if Google expired the history) |
+| 7 | S6. Retention (day 2) | **Before changing the window:** Q-A must show stored messages older than one day (`oldest` more than 24 h ago); if not, stop and wait. PO: `GMAIL_SYNC_RETENTION_DAYS=1` in `.env.dev`, recreates `env-dev`. AT: sync. PO: restores 90 and recreates `env-dev` afterwards | One day, because the test mailboxes hold messages of this week. Q-B: `expired` > 0 (the stored messages older than one day). Q-A: no row older than one day |
+| 8 | S7. Disconnect deletes (D2-A, irreversible) | AT: «Desconectar», only after the PO confirms at that moment | Q-A: 0 rows for the connection; Q-D: no sync state; Q-B: `GMAIL_DISCONNECT` details with `emailRecordsDeleted` = the previous count |
+| 9 | S8. Reconnect starts empty | PO: «Conectar Google» and the Google consent with the same account. AT: sync and check | Starts at 0; the first sync is `FULL` |
+| 10 | S9. Log | AT, after the cases | `env-dev` log: `Gmail sync finished:` lines with counts and codes only; 0 lines with a subject, sender, message id, `code=`, `state=` or token |
+
+Notes:
+
+1. **Paging is not visible** in the panel or in the log: Fluxis logs one line per run, not
+   one per page. With page size 2 and cap 5, the run reads pages of 2, 2 and 1. In DEV the
+   evidence is indirect (`processed` 5 with `GMAIL_SYNC_PAGE_SIZE=2` configured); the page
+   size itself is covered by the automated tests (`GmailSyncServiceIT`, page size 2,
+   cap 5). If AT needs it visible in DEV, it takes a backend change: a decision for the PO.
+2. **D6 (daily purge):** no manual case; it is covered by the automated tests. If DEV stays
+   on overnight, AT checks the log for one line
+   `Gmail retention purge finished: deleted=… retentionDays=…` after 03:30 UTC (04:30 CET).
+   Do not force a purge or change the schedule for this check. The host must stay awake at
+   that time: a missed run is not caught up. (Checked on 2026-12-16, see the results.)
+3. **Choosing the message for S4:** Fluxis does not list messages, and the evidence never
+   carries a subject, a sender or a message id. AT identifies the message by its position
+   in the Gmail inbox (for example "the most recent message that existed before S1"); the
+   PO deletes it in Gmail without copying its details into the evidence.
+
+**Read-only queries for the PO** (prepared by AD; AD does not run them). Run them in a
+read-only transaction, for example saved as `q-sync.sql`:
+
+```powershell
+Get-Content q-sync.sql -Encoding UTF8 | docker exec -i postgres-dev sh -c 'psql -X -v ON_ERROR_STOP=1 -U $POSTGRES_USER -d $POSTGRES_DB -f -'
+```
+
+The command has no double quotes and no `-c` on purpose: Windows PowerShell 5.1 drops the
+inner double quotes when it passes arguments to `docker`, so a form such as
+`-c "SET default_transaction_read_only = on;"` reaches `psql` as `SET` alone and fails with
+`syntax error at end of input` (seen on 2026-12-14; nothing runs). The read-only setting is
+therefore the first line of the file. Keep the file ASCII only: PowerShell 5.1 can mangle
+other characters in the pipe.
+
+```sql
+SET default_transaction_read_only = on;
+
+-- Q-A: stored records per connection (counts and dates only)
+SELECT left(connected_account_id::text, 4) || '...' AS connection, count(*) AS records,
+       min(internal_date) AS oldest, max(internal_date) AS newest
+FROM email_records GROUP BY connected_account_id;
+
+-- Q-B: last Gmail events (details hold counts, codes and scopes only)
+SELECT created_at, event_type, action, details FROM audit_events
+WHERE event_type IN ('GMAIL_SYNC', 'GMAIL_DISCONNECT', 'GMAIL_CONNECT')
+ORDER BY created_at DESC LIMIT 10;
+
+-- Q-C: duplicate keys (expected 0)
+SELECT count(*) AS duplicate_keys FROM (
+  SELECT 1 FROM email_records
+  GROUP BY connected_account_id, provider_account_id, gmail_message_id HAVING count(*) > 1) d;
+
+-- Q-D: sync state (the history id is not printed)
+SELECT left(connected_account_id::text, 4) || '...' AS connection, status, last_mode,
+       last_processed, last_inserted, last_duplicates, last_deleted, last_errors,
+       last_limit_reached, last_error_code, finished_at
+FROM gmail_sync_states;
+```
+
+#### Results (AT, DEV, 2026-12-14 to 2026-12-16)
+
+Run on `feat/day17-phase2` with V18 applied (`18 | t`) and the test limits active in the
+container: cap 5, page 2, retention 90 days (1 day during S6 only). One DEV test account
+connected; 10 test messages sent by AT from the send-only account with the PO's
+authorization (last at 17:29 UTC on day 1), plus one sent by the PO in S4 and two by AT
+before S7. Evidence is masked: times, counts, statuses and codes only. Queries Q-A to Q-D
+run by the PO, read-only. All times UTC.
+
+Day 1 (2026-12-14):
+
+| Case | Time | Result | Evidence |
+|---|---|---|---|
+| S1 + S2. First sync and cap | 17:35:05 | OK | Panel: 5 new messages and the cap message. `FULL`, `processed` 5, `inserted` 5, `limitReached` true. Q-A: 5 rows |
+| Paging (page size 2) | 17:35:05 | OK, indirect | `processed` 5 with `GMAIL_SYNC_PAGE_SIZE=2` (note 1, observation 1) |
+| S3. No duplicates | 17:35:24 | OK | 0 new; `INCREMENTAL`, all counts 0. Q-A 5; Q-C 0 |
+| S4. Incremental | 17:40:25 | OK | 1 new; `inserted` 1, `deleted` 1 (stored message permanently deleted in Gmail); stored 5 |
+| S5. Concurrency | 17:40:42 | OK | Two simultaneous `POST /api/gmail/sync` from the page (session and CSRF): `200 SUCCEEDED` and `409 SYNC_IN_PROGRESS`; one log line and one `GMAIL_SYNC` event. Two tabs by hand cannot overlap (a run takes under half a second); the panel text for `409` is covered by Vitest (`GmailSyncSection.test.tsx`) |
+| 8. `REAUTH_REQUIRED` | 17:49:37 | OK | After the PO removed the Google grant: reauthorization message; panel «Reautorización necesaria», only «Reautorizar Google», no sync button; stored 5. Run `FAILED` / `REAUTH_REQUIRED`; connection `REAUTH_REQUIRED` with identity and scopes cleared in the response |
+| 8b. Reauthorize | 17:51:19 and 17:51:42 | OK | `GMAIL_CONNECT` `REAUTHORIZED` (`previousStatus` `REAUTH_REQUIRED`, `refreshTokenStored` true); sync `INCREMENTAL` `SUCCEEDED`; stored 5 kept. Q-D `SUCCEEDED` / `INCREMENTAL`. A first attempt from another tab never reached the DEV backend (no callback, status unchanged); the second, from the DEV tab, worked. Not a defect: accepted callbacks are not logged, only rejections |
+| Log, partial S9 | Day 1 | OK | 6 `Gmail sync finished` lines, counts and codes only; 0 lines with `code=`, `state=`, `FilterChainProxy`, subjects, accounts or tokens |
+| E1. Audit | Day 1 | OK | 6 `GMAIL_SYNC` events with mode, result, counts and `errorCode` only; no subject, sender or message id |
+
+End of day 1, Q-A to Q-D: 1 connection with 5 records; Q-B matched the cases one by one;
+Q-C 0; Q-D `SUCCEEDED` / `INCREMENTAL`.
+
+Day 2 (2026-12-15) and night of 2026-12-16:
+
+| Case | Time | Result | Evidence |
+|---|---|---|---|
+| S6. Retention (1 day) | 12-15 19:17:14 | OK | `expired` 5; stored 0 (panel, log and Q-B). After restoring 90 days, the expired messages do not come back (`INCREMENTAL` run) |
+| S7 preparation | 12-15 19:23:10 | OK | 2 new messages; `inserted` 2 |
+| S7. Disconnect deletes (D2-A) | 12-15 19:25:02 | OK | Started after the PO's confirmation. «Google ha confirmado la revocación del acceso»; `REVOKED` with the reduced response; sync status `204`. Q-A 0, Q-D 0 rows; Q-B `GMAIL_DISCONNECT` with `emailRecordsDeleted` 2 |
+| S8. Reconnect starts empty | 12-15 19:28:00 | OK | Before the sync: connected, 0 stored, no previous run. Then `FULL`, `processed` 5, `inserted` 5, `limitReached` true |
+| S9. Log | Container started 12-15 19:20:41 | OK | 54 lines: 2 `Gmail sync finished` lines, counts and codes only; 0 lines with `code=`, `state=`, `FilterChainProxy`, subjects, accounts, mail addresses, tokens or `Bearer`. The day 1 log was reviewed in full; of the S6 container only the sync line (`expired=5`) was kept (observation 2) |
+| D6. Daily purge | 12-16 03:29:59.244 (container clock) | OK | Ran by itself on the scheduler thread: `Gmail retention purge finished: deleted=0 retentionDays=90`. One run only; same container since 12-15 19:20:41, no restarts; 0 lines with sensitive data, 0 `ERROR` and 0 `WARN` since 03:29. `deleted=0` is expected with 90 days; actual deletion is proven by S6 and `GmailSyncServiceIT`. It ran about 0.8 s before 03:30:00 because of the Docker VM clock drift: not a defect. On 2026-12-15 at 03:30 UTC (night of 14 to 15 December) the PC was suspended, so no purge ran (Spring does not catch up missed runs); the check was repeated the next night |
+
+**Status: all cases OK**: S1–S9, 8, 8b, paging (indirect), E1 and D6.
+
+**Observations:**
+
+1. **Paging has indirect evidence only.** Fluxis logs one line per run, so pages of 2 are
+   not visible in DEV; the evidence is `processed` 5 with page size 2, and
+   `GmailSyncServiceIT` covers the page size. Making it visible would need a backend change
+   (PO decision).
+2. **Recreating `env-dev` ends the Fluxis session and drops the previous container's log.**
+   The session lives in the backend, so the user must log in again after every recreation
+   (for example S6, and restoring 90 days). `docker logs` only shows the current container:
+   copy the masked lines needed as evidence before a recreation.
+3. **For AF: «últimos 1 días».** With a 1-day window the panel reads «de los últimos 1
+   días». Wording only; it can only happen with DEV/TEST test values (PROD is fixed at 90).
+4. **Removing the app's grant in Google revokes the account in every environment.** The
+   Google project is shared (Day 16 decision 6). Case 8 and S7 revoked the DEV test account
+   at Google; the same account is connected in TEST, where its connection is now invalid;
+   TEST may still show it as connected until its next call to Google (not checked). Before
+   phase 2 is tested in TEST, reconnect it
+   there or use the new TEST-only account the PO will create. No test account is connected
+   in PROD.
+
+### 9.7 Files
+
+- Migration: `V18__create_email_records_and_gmail_sync_states.sql`; document
+  `docs/migrations/V18-email-records-and-gmail-sync-states.md`.
+- Backend (`com.fluxisai.gmail`): `GmailApiClient`, `RestClientGmailApiClient`,
+  `GmailApiException`, `GmailApiErrorCode`, `GmailMessagePage`, `GmailHistoryPage`,
+  `GmailMessageMetadata`, `GmailSyncService`, `GmailSyncController`, `GmailSyncResult`,
+  `GmailSyncStatusResponse`, `GmailSyncMode`, `GmailSyncUnavailableException`,
+  `GmailSyncUnavailableReason`, `GmailSyncProperties`, `GmailAccessTokenService`,
+  `EmailRecordStore`, `NewEmailRecord`, `GmailSyncStateStore`, `GmailSyncDataCleaner`,
+  `GmailHeaderValues`, `GmailRetentionPurgeJob`, `GmailSchedulingConfiguration`. Changed:
+  `ConnectedAccount` (`refreshTokens`), `ConnectedAccountRepository` (`findForUpdate`),
+  `ConnectedAccountService` (empty start after `REVOKED`), `GmailConnectionService`
+  (D2-A on disconnect), `GoogleOAuthClientConfiguration` (Gmail client bean).
+- Configuration: `application.yml`, `application-dev.yml`, `application-test.yml`;
+  `compose.dev.yaml` and `compose.test.yaml` pass `GMAIL_SYNC_RETENTION_DAYS`,
+  `GMAIL_SYNC_PAGE_SIZE` and `GMAIL_SYNC_MAX_MESSAGES_PER_RUN` (defaults 90, 100 and 200);
+  `compose.prod.yaml` passes none of them, so PROD keeps 90 days, pages of 100 and 200
+  messages per run. No `.env*` file changed.
+- Frontend: `GmailSyncSection.tsx` (new), `GmailConnectionPanel.tsx`, `gmail.api.ts`,
+  `gmail.queries.ts`, `gmail.types.ts`, tests.
