@@ -1,9 +1,10 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, useLocation } from 'react-router'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate, useNavigationType } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { GmailConnectionPanel } from './GmailConnectionPanel'
-import { useDisconnectGmail, useGmailConnection } from './gmail.queries'
+import { getGmailConnection } from './gmail.api'
+import { useDisconnectGmail, useGmailConnection, useStoreGmailConnection } from './gmail.queries'
 import {
   gmailConnectionStatusSchema,
   gmailDisconnectResultSchema,
@@ -14,11 +15,21 @@ import {
 vi.mock('./gmail.queries', () => ({
   useDisconnectGmail: vi.fn(),
   useGmailConnection: vi.fn(),
+  useStoreGmailConnection: vi.fn(),
+}))
+
+// The disconnect dialog reads the status on its own (GmailDisconnectDialog.test.tsx has its tests).
+vi.mock('./gmail.api', () => ({
+  getGmailConnection: vi.fn(),
 }))
 
 // The sync section has its own tests (GmailSyncSection.test.tsx).
 vi.mock('./GmailSyncSection', () => ({
-  GmailSyncSection: ({ canSync }: { canSync: boolean }) => <div data-testid="gmail-sync-section" data-can-sync={String(canSync)} />,
+  GmailSyncSection: ({ canSync, onSyncStart }: { canSync: boolean; onSyncStart?: () => void }) => (
+    <div data-testid="gmail-sync-section" data-can-sync={String(canSync)}>
+      <button type="button" onClick={() => onSyncStart?.()}>Simular sincronización</button>
+    </div>
+  ),
 }))
 
 vi.mock('@/lib/api-client', () => ({
@@ -27,6 +38,9 @@ vi.mock('@/lib/api-client', () => ({
 
 const mockedUseGmailConnection = vi.mocked(useGmailConnection)
 const mockedUseDisconnectGmail = vi.mocked(useDisconnectGmail)
+const mockedUseStoreGmailConnection = vi.mocked(useStoreGmailConnection)
+const mockedGetGmailConnection = vi.mocked(getGmailConnection)
+const storeConnection = vi.fn()
 
 function connection(status: 'CONNECTED' | 'REAUTH_REQUIRED' | 'REVOKED'): GmailConnectionStatus {
   const base = { id: '00000000-0000-4000-8000-000000000001', provider: 'GOOGLE' as const, connectedAt: '2026-11-28T12:00:00Z' }
@@ -41,7 +55,29 @@ function connection(status: 'CONNECTED' | 'REAUTH_REQUIRED' | 'REVOKED'): GmailC
 
 function LocationProbe() {
   const location = useLocation()
-  return <span data-testid="location">{location.pathname + location.search}</span>
+  const navigationType = useNavigationType()
+  return (
+    <>
+      <span data-testid="location">{location.pathname + location.search}</span>
+      <span data-testid="navigation-type">{navigationType}</span>
+    </>
+  )
+}
+
+function HistoryControls() {
+  const navigate = useNavigate()
+  return (
+    <>
+      <button type="button" onClick={() => void navigate(-1)}>Atrás</button>
+      <button type="button" onClick={() => void navigate(1)}>Adelante</button>
+    </>
+  )
+}
+
+// Opens the confirmation dialog and confirms once the status check shows the account.
+async function confirmDisconnect() {
+  await userEvent.click(screen.getByRole('button', { name: 'Desconectar' }))
+  await userEvent.click(await screen.findByRole('button', { name: 'Desconectar y borrar' }))
 }
 
 describe('GmailConnectionPanel', () => {
@@ -50,6 +86,8 @@ describe('GmailConnectionPanel', () => {
       isPending: false,
       mutateAsync: vi.fn(),
     } as never)
+    mockedUseStoreGmailConnection.mockReturnValue(storeConnection)
+    mockedGetGmailConnection.mockResolvedValue(connection('CONNECTED'))
   })
 
   it('does not show the connected callback message after the account is revoked', () => {
@@ -99,7 +137,7 @@ describe('GmailConnectionPanel', () => {
         <GmailConnectionPanel />
       </MemoryRouter>,
     )
-    await userEvent.click(screen.getByRole('button', { name: 'Desconectar' }))
+    await confirmDisconnect()
     expect(mutateAsync).toHaveBeenCalledTimes(1)
   }
 
@@ -165,10 +203,194 @@ describe('GmailConnectionPanel', () => {
     )
     expect(screen.getByText('No se pudo completar la autorización de Google.')).toBeInTheDocument()
 
-    await userEvent.click(screen.getByRole('button', { name: 'Desconectar' }))
+    await confirmDisconnect()
 
     expect(await screen.findByText('Gmail desconectado. Google ha confirmado la revocación del acceso.')).toBeInTheDocument()
     expect(screen.queryByText('No se pudo completar la autorización de Google.')).not.toBeInTheDocument()
+  })
+
+  describe('OAuth callback message lifetime (Day 17 phase 3, decision 11 C)', () => {
+    const callbackError = 'No se pudo completar la autorización de Google.'
+
+    function mockConnection(data: GmailConnectionStatus) {
+      mockedUseGmailConnection.mockReturnValue({ isPending: false, isError: false, data } as never)
+    }
+
+    function renderCallback(entry: string) {
+      return render(
+        <MemoryRouter initialEntries={[entry]}>
+          <GmailConnectionPanel />
+        </MemoryRouter>,
+      )
+    }
+
+    it('keeps the callback error while the connection state does not change', async () => {
+      mockConnection(connection('CONNECTED'))
+      const view = renderCallback('/correo?gmail=error')
+      expect(screen.getByText(callbackError)).toBeInTheDocument()
+
+      // A refetch with the same state (for example after the URL cleanup) keeps it.
+      mockConnection({ ...connection('CONNECTED') })
+      view.rerender(<MemoryRouter initialEntries={['/correo?gmail=error']}><GmailConnectionPanel /></MemoryRouter>)
+
+      expect(screen.getByText(callbackError)).toBeInTheDocument()
+    })
+
+    it('hides the callback error when the status changes (CONNECTED to REAUTH_REQUIRED)', () => {
+      mockConnection(connection('CONNECTED'))
+      const view = renderCallback('/correo?gmail=error')
+      expect(screen.getByText(callbackError)).toBeInTheDocument()
+
+      mockConnection(connection('REAUTH_REQUIRED'))
+      view.rerender(<MemoryRouter initialEntries={['/correo?gmail=error']}><GmailConnectionPanel /></MemoryRouter>)
+
+      expect(screen.queryByText(callbackError)).not.toBeInTheDocument()
+      expect(screen.getByText('Reautorización necesaria')).toBeInTheDocument()
+    })
+
+    it('hides the callback error when the connection is replaced (new connectedAt)', () => {
+      mockConnection(connection('CONNECTED'))
+      const view = renderCallback('/correo?gmail=error')
+
+      mockConnection({ ...connection('CONNECTED'), connectedAt: '2026-12-16T16:42:27Z' })
+      view.rerender(<MemoryRouter initialEntries={['/correo?gmail=error']}><GmailConnectionPanel /></MemoryRouter>)
+
+      expect(screen.queryByText(callbackError)).not.toBeInTheDocument()
+    })
+
+    it('hides the conflict message when the status changes (REVOKED to CONNECTED)', () => {
+      mockConnection(connection('REVOKED'))
+      const view = renderCallback('/correo?gmail=conflict')
+      expect(screen.getByText('La cuenta de Google no coincide con la identidad conectada.')).toBeInTheDocument()
+
+      mockConnection(connection('CONNECTED'))
+      view.rerender(<MemoryRouter initialEntries={['/correo?gmail=conflict']}><GmailConnectionPanel /></MemoryRouter>)
+
+      expect(screen.queryByText('La cuenta de Google no coincide con la identidad conectada.')).not.toBeInTheDocument()
+    })
+
+    it('records the state once loaded, so a callback that arrives while loading is still shown', () => {
+      mockedUseGmailConnection.mockReturnValue({ isPending: true, isError: false, data: undefined } as never)
+      const view = renderCallback('/correo?gmail=error')
+
+      mockConnection(connection('CONNECTED'))
+      view.rerender(<MemoryRouter initialEntries={['/correo?gmail=error']}><GmailConnectionPanel /></MemoryRouter>)
+
+      expect(screen.getByText(callbackError)).toBeInTheDocument()
+    })
+
+    it('hides the callback error when the user starts a sync', async () => {
+      mockConnection(connection('CONNECTED'))
+      renderCallback('/correo?gmail=error')
+
+      await userEvent.click(screen.getByRole('button', { name: 'Simular sincronización' }))
+
+      expect(screen.queryByText(callbackError)).not.toBeInTheDocument()
+    })
+
+    it('hides the callback error when the user opens the disconnect dialog, also after cancelling', async () => {
+      mockConnection(connection('CONNECTED'))
+      renderCallback('/correo?gmail=error')
+
+      await userEvent.click(screen.getByRole('button', { name: 'Desconectar' }))
+      await userEvent.click(await screen.findByRole('button', { name: 'Cancelar' }))
+
+      expect(screen.queryByText(callbackError)).not.toBeInTheDocument()
+      expect(screen.getByText('Conectada')).toBeInTheDocument()
+    })
+
+    it('still shows a disconnect error that happens after the callback message was hidden', async () => {
+      mockConnection(connection('CONNECTED'))
+      mockedUseDisconnectGmail.mockReturnValue({ isPending: false, mutateAsync: vi.fn().mockRejectedValue(new Error('boom')) } as never)
+      renderCallback('/correo?gmail=error')
+
+      await confirmDisconnect()
+
+      expect(await screen.findByText('No se pudo completar la desconexión local.')).toBeInTheDocument()
+      expect(screen.queryByText(callbackError)).not.toBeInTheDocument()
+    })
+  })
+
+  describe('OAuth callback without the Gmail permission (Day 17, P22)', () => {
+    const missingScopes = 'Google no concedió el permiso de Gmail. Vuelve a conectar y marca la casilla de acceso a Gmail.'
+    const genericError = 'No se pudo completar la autorización de Google.'
+
+    function mockConnection(data: GmailConnectionStatus) {
+      mockedUseGmailConnection.mockReturnValue({ isPending: false, isError: false, data } as never)
+    }
+
+    function renderCallback(entry: string) {
+      return render(
+        <MemoryRouter initialEntries={[entry]}>
+          <GmailConnectionPanel />
+          <LocationProbe />
+        </MemoryRouter>,
+      )
+    }
+
+    it.each([
+      ['REVOKED', 'Revocada', 'Conectar Google'],
+      ['REAUTH_REQUIRED', 'Reautorización necesaria', 'Reautorizar Google'],
+    ] as const)('shows the specific error from %s, cleans the URL and keeps the status', async (status, label, action) => {
+      mockConnection(connection(status))
+      renderCallback('/correo?gmail=missing_scopes&tab=main')
+
+      expect(screen.getByRole('alert')).toHaveTextContent(missingScopes)
+      expect(screen.queryByText(genericError)).not.toBeInTheDocument()
+      expect(screen.getByText(label)).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: action })).toHaveAttribute('href', '/api/gmail/oauth/start')
+      await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/correo\?tab=main$/))
+      expect(screen.getByTestId('navigation-type')).toHaveTextContent('REPLACE')
+    })
+
+    it('hides the message when the connection state changes (REVOKED to CONNECTED)', () => {
+      mockConnection(connection('REVOKED'))
+      const view = renderCallback('/correo?gmail=missing_scopes')
+      expect(screen.getByText(missingScopes)).toBeInTheDocument()
+
+      mockConnection(connection('CONNECTED'))
+      view.rerender(<MemoryRouter initialEntries={['/correo?gmail=missing_scopes']}><GmailConnectionPanel /></MemoryRouter>)
+
+      expect(screen.queryByText(missingScopes)).not.toBeInTheDocument()
+    })
+
+    it('hides the message when the user starts a sync', async () => {
+      mockConnection(connection('REAUTH_REQUIRED'))
+      renderCallback('/correo?gmail=missing_scopes')
+      expect(screen.getByText(missingScopes)).toBeInTheDocument()
+
+      await userEvent.click(screen.getByRole('button', { name: 'Simular sincronización' }))
+
+      expect(screen.queryByText(missingScopes)).not.toBeInTheDocument()
+    })
+
+    it('hides the message when the user opens the disconnect dialog, also after cancelling', async () => {
+      mockConnection(connection('REAUTH_REQUIRED'))
+      mockedGetGmailConnection.mockResolvedValue(connection('REAUTH_REQUIRED'))
+      renderCallback('/correo?gmail=missing_scopes')
+      expect(screen.getByText(missingScopes)).toBeInTheDocument()
+
+      await userEvent.click(screen.getByRole('button', { name: 'Desconectar' }))
+      await userEvent.click(await screen.findByRole('button', { name: 'Cancelar' }))
+
+      expect(screen.queryByText(missingScopes)).not.toBeInTheDocument()
+      expect(screen.getByText('Reautorización necesaria')).toBeInTheDocument()
+    })
+
+    it('keeps the generic error for gmail=error', () => {
+      mockConnection(connection('REVOKED'))
+      renderCallback('/correo?gmail=error')
+
+      expect(screen.getByRole('alert')).toHaveTextContent(genericError)
+      expect(screen.queryByText(missingScopes)).not.toBeInTheDocument()
+    })
+
+    it('shows nothing for an unknown callback result', () => {
+      mockConnection(connection('REVOKED'))
+      renderCallback('/correo?gmail=missing_scope')
+
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    })
   })
 
   function renderWith(status: 'CONNECTED' | 'REAUTH_REQUIRED' | 'REVOKED') {
@@ -193,14 +415,15 @@ describe('GmailConnectionPanel', () => {
     expect(screen.queryByRole('link', { name: /Google$/ })).not.toBeInTheDocument()
   })
 
-  it('keeps the account email when reauthorization is required', () => {
+  it('keeps the account email when reauthorization is required and offers both actions', () => {
     renderWith('REAUTH_REQUIRED')
 
     expect(screen.getByText('Reautorización necesaria')).toBeInTheDocument()
     expect(screen.getByText('Cuenta')).toBeInTheDocument()
     expect(screen.getByText('person@example.test')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Reautorizar Google' })).toHaveAttribute('href', '/api/gmail/oauth/start')
-    expect(screen.queryByRole('button', { name: 'Desconectar' })).not.toBeInTheDocument()
+    // Day 17 phase 3, decision 1 = B: REAUTH_REQUIRED can be disconnected without authorizing again.
+    expect(screen.getByRole('button', { name: 'Desconectar' })).toBeInTheDocument()
   })
 
   it('shows no account data for a revoked connection and offers a new connection', () => {
@@ -263,5 +486,180 @@ describe('GmailConnectionPanel', () => {
   it('rejects unknown disconnect results from the API', () => {
     expect(gmailDisconnectResultSchema.safeParse('DELETED_EVERYTHING').success).toBe(false)
     expect(gmailDisconnectResultSchema.safeParse('TOKEN_ALREADY_REVOKED').success).toBe(true)
+  })
+
+  describe('disconnect confirmation (Day 17 phase 3)', () => {
+    function renderConnected(status: 'CONNECTED' | 'REAUTH_REQUIRED' = 'CONNECTED') {
+      mockedUseGmailConnection.mockReturnValue({ isPending: false, isError: false, data: connection(status) } as never)
+      const mutateAsync = vi.fn().mockResolvedValue('REMOTE_REVOCATION_CONFIRMED')
+      mockedUseDisconnectGmail.mockReturnValue({ isPending: false, mutateAsync } as never)
+      render(<MemoryRouter initialEntries={['/correo']}><GmailConnectionPanel /></MemoryRouter>)
+      return mutateAsync
+    }
+
+    it('does not disconnect when the button is clicked: it opens the dialog', async () => {
+      const mutateAsync = renderConnected()
+
+      await userEvent.click(screen.getByRole('button', { name: 'Desconectar' }))
+
+      expect(await screen.findByRole('alertdialog')).toBeInTheDocument()
+      expect(await screen.findByRole('button', { name: 'Desconectar y borrar' })).toBeInTheDocument()
+      expect(mutateAsync).not.toHaveBeenCalled()
+      expect(mockedGetGmailConnection).toHaveBeenCalledTimes(1)
+    })
+
+    it('cancels without any change and gives the focus back to «Desconectar»', async () => {
+      const mutateAsync = renderConnected()
+      await userEvent.click(screen.getByRole('button', { name: 'Desconectar' }))
+      await screen.findByRole('button', { name: 'Desconectar y borrar' })
+
+      await userEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
+
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      expect(mutateAsync).not.toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: 'Desconectar' })).toHaveFocus()
+      expect(screen.getByText('Conectada')).toBeInTheDocument()
+    })
+
+    it('checks the status again every time the dialog opens', async () => {
+      renderConnected()
+
+      await userEvent.click(screen.getByRole('button', { name: 'Desconectar' }))
+      await screen.findByRole('button', { name: 'Desconectar y borrar' })
+      await userEvent.keyboard('{Escape}')
+      await userEvent.click(screen.getByRole('button', { name: 'Desconectar' }))
+      await screen.findByRole('button', { name: 'Desconectar y borrar' })
+
+      expect(mockedGetGmailConnection).toHaveBeenCalledTimes(2)
+    })
+
+    it('in a stale tab, stores the revoked status, shows why and sends no disconnect', async () => {
+      const mutateAsync = renderConnected()
+      mockedGetGmailConnection.mockResolvedValue(connection('REVOKED'))
+
+      await userEvent.click(screen.getByRole('button', { name: 'Desconectar' }))
+
+      expect(await screen.findByText(/Esta cuenta ya estaba desconectada/)).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Desconectar y borrar' })).not.toBeInTheDocument()
+      expect(storeConnection).toHaveBeenCalledWith(connection('REVOKED'))
+      expect(mutateAsync).not.toHaveBeenCalled()
+    })
+
+    it('keeps the panel when the status check fails', async () => {
+      const mutateAsync = renderConnected()
+      mockedGetGmailConnection.mockRejectedValue(new Error('network'))
+
+      await userEvent.click(screen.getByRole('button', { name: 'Desconectar' }))
+
+      expect(await screen.findByText(/No se pudo comprobar el estado de la conexión/)).toBeInTheDocument()
+      expect(screen.getByText('Conectada')).toBeInTheDocument()
+      expect(screen.queryByText('No se pudo consultar la conexión de Gmail.')).not.toBeInTheDocument()
+      expect(storeConnection).not.toHaveBeenCalled()
+      expect(mutateAsync).not.toHaveBeenCalled()
+    })
+
+    it('sends no disconnect when the status changed between opening and confirming', async () => {
+      const mutateAsync = renderConnected()
+      mockedGetGmailConnection
+        .mockResolvedValueOnce(connection('CONNECTED'))
+        .mockResolvedValueOnce(connection('REVOKED'))
+
+      await confirmDisconnect()
+
+      expect(await screen.findByText(/La conexión ha cambiado/)).toBeInTheDocument()
+      expect(mutateAsync).not.toHaveBeenCalled()
+    })
+
+    it('disconnects a REAUTH_REQUIRED account and separates the local deletion from the Google revocation', async () => {
+      const mutateAsync = renderConnected('REAUTH_REQUIRED')
+      mutateAsync.mockResolvedValue('CREDENTIALS_ABSENT')
+      mockedGetGmailConnection.mockResolvedValue(connection('REAUTH_REQUIRED'))
+
+      await confirmDisconnect()
+
+      expect(mutateAsync).toHaveBeenCalledTimes(1)
+      expect(await screen.findByText(/Se han borrado de Fluxis AI los correos sincronizados/)).toBeInTheDocument()
+      expect(screen.getByText(/Fluxis AI no ha podido pedir a Google que revoque el acceso/)).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: /tu cuenta de Google/ })).toHaveAttribute('href', 'https://myaccount.google.com/permissions')
+      expect(screen.queryByText('Gmail desconectado. No había credenciales activas que revocar en Google.')).not.toBeInTheDocument()
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    })
+
+    it('keeps the existing message for CREDENTIALS_ABSENT from a CONNECTED account', async () => {
+      const mutateAsync = renderConnected()
+      mutateAsync.mockResolvedValue('CREDENTIALS_ABSENT')
+
+      await confirmDisconnect()
+
+      expect(await screen.findByText('Gmail desconectado. No había credenciales activas que revocar en Google.')).toBeInTheDocument()
+    })
+
+    it('keeps the local error message when the disconnect fails and closes the dialog', async () => {
+      const mutateAsync = renderConnected()
+      mutateAsync.mockRejectedValue(new Error('cleanup failed'))
+
+      await confirmDisconnect()
+
+      expect(await screen.findByText('No se pudo completar la desconexión local.')).toBeInTheDocument()
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    })
+  })
+
+  describe('OAuth result in the SPA history (Day 17 phase 3, decision 6)', () => {
+    function renderCallback(entry: string) {
+      mockedUseGmailConnection.mockReturnValue({ isPending: false, isError: false, data: connection('CONNECTED') } as never)
+      return render(
+        <MemoryRouter initialEntries={['/anterior', entry]} initialIndex={1}>
+          <Routes>
+            <Route path="/anterior" element={<p>Página anterior</p>} />
+            <Route path="/correo" element={<GmailConnectionPanel />} />
+          </Routes>
+          <LocationProbe />
+          <HistoryControls />
+        </MemoryRouter>,
+      )
+    }
+
+    it('replaces the history entry instead of pushing a new one', async () => {
+      renderCallback('/correo?gmail=connected&tab=main')
+
+      expect(screen.getByText('La cuenta de Google se ha conectado.')).toBeInTheDocument()
+      await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/correo\?tab=main$/))
+      expect(screen.getByTestId('navigation-type')).toHaveTextContent('REPLACE')
+    })
+
+    it('«Atrás» does not bring the callback result back, and «Adelante» shows no OAuth message', async () => {
+      renderCallback('/correo?gmail=error&tab=main')
+      await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/correo\?tab=main$/))
+
+      await userEvent.click(screen.getByRole('button', { name: 'Atrás' }))
+
+      expect(screen.getByTestId('location')).toHaveTextContent(/^\/anterior$/)
+      expect(screen.getByText('Página anterior')).toBeInTheDocument()
+
+      await userEvent.click(screen.getByRole('button', { name: 'Adelante' }))
+
+      expect(screen.getByTestId('location')).toHaveTextContent(/^\/correo\?tab=main$/)
+      expect(screen.queryByText('No se pudo completar la autorización de Google.')).not.toBeInTheDocument()
+    })
+
+    it.each([
+      ['conflict', 'La cuenta de Google no coincide con la identidad conectada.'],
+      ['error', 'No se pudo completar la autorización de Google.'],
+      ['connected', 'La cuenta de Google se ha conectado.'],
+      ['missing_scopes', 'Google no concedió el permiso de Gmail. Vuelve a conectar y marca la casilla de acceso a Gmail.'],
+    ] as const)('a reload after the cleanup does not show the %s message again', async (result, message) => {
+      const first = renderCallback(`/correo?gmail=${result}&tab=main`)
+      expect(screen.getByText(message)).toBeInTheDocument()
+      await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/correo\?tab=main$/))
+      const cleaned = screen.getByTestId('location').textContent ?? ''
+      first.unmount()
+
+      // A reload starts again from the cleaned URL.
+      renderCallback(cleaned)
+
+      expect(screen.queryByText(message)).not.toBeInTheDocument()
+      expect(screen.getByTestId('location')).toHaveTextContent(/^\/correo\?tab=main$/)
+    })
   })
 })

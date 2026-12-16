@@ -175,6 +175,20 @@ export function Layout() {
                 >
                   Agenda
                 </NavLink>
+
+                <NavLink
+                  to="/correo"
+                  onClick={closeNavigation}
+                  className={({ isActive }) =>
+                    `inline-flex min-h-10 items-center rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+                      isActive
+                        ? 'bg-indigo-50 text-indigo-700'
+                        : 'text-slate-600 hover:bg-slate-50 hover:text-slate-950'
+                    }`
+                  }
+                >
+                  Correo
+                </NavLink>
               </nav>
             </div>
 
@@ -265,6 +279,17 @@ export function Layout() {
                 }
               >
                 Agenda
+              </NavLink>
+              <NavLink
+                to="/correo"
+                onClick={closeNavigation}
+                className={({ isActive }) =>
+                  `block rounded-lg px-3 py-2 text-sm font-medium ${
+                    isActive ? 'bg-indigo-50 text-indigo-700' : 'text-slate-600 hover:bg-slate-50'
+                  }`
+                }
+              >
+                Correo
               </NavLink>
             </nav>
           )}

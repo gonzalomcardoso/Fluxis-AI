@@ -93,6 +93,19 @@ describe('GmailSyncSection', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Reautoriza Google para volver a sincronizar.')
   })
 
+  it('tells the panel when the user starts a sync, before the request ends', async () => {
+    const onSyncStart = vi.fn()
+    let finish: (value: GmailSyncResult) => void = () => undefined
+    mockSync(() => new Promise<GmailSyncResult>((resolve) => { finish = resolve }))
+    render(<GmailSyncSection canSync onSyncStart={onSyncStart} />)
+
+    await userEvent.click(screen.getByRole('button', { name: 'Sincronizar ahora' }))
+
+    expect(onSyncStart).toHaveBeenCalledTimes(1)
+    finish(result({}))
+    expect(await screen.findByText(/Sincronización completada/)).toBeInTheDocument()
+  })
+
   it('shows the backend message when a sync is already running', async () => {
     mockSync(() => Promise.reject(new ApiError('Ya hay una sincronización en curso.', 409)))
     render(<GmailSyncSection canSync />)

@@ -329,6 +329,36 @@ class GmailOAuthServiceIT extends PostgreSqlIntegrationTestSupport {
     }
 
     @Test
+    void incompleteReauthorizationLeavesReauthRequiredAccountWithoutCredentials() {
+        ConnectedAccount existing = saveAccountWithStatus("REAUTH_REQUIRED");
+        String state = startFlow();
+        when(googleOAuthClient.exchangeAuthorizationCode(eq("auth-code"), anyString()))
+                .thenReturn(new GoogleOAuthTokens(
+                        ACCESS_TOKEN,
+                        REFRESH_TOKEN,
+                        OffsetDateTime.now(ZoneOffset.UTC).plusHours(1),
+                        List.of(GmailOAuthScopes.OPENID, GmailOAuthScopes.USERINFO_EMAIL),
+                        "Bearer"));
+
+        assertThatThrownBy(() -> service.completeAuthorization("auth-code", state))
+                .isInstanceOfSatisfying(GmailCallbackRejectedException.class, exception -> assertThat(
+                        exception.reason()).isEqualTo(GmailCallbackRejectionReason.MISSING_GRANTED_SCOPES));
+
+        ConnectedAccount reloaded = connectedAccounts
+                .findByUserIdAndProvider(user.getId(), ConnectedAccountProvider.GOOGLE)
+                .orElseThrow();
+        assertThat(reloaded.getId()).isEqualTo(existing.getId());
+        assertThat(reloaded.getStatus()).isEqualTo(ConnectedAccountStatus.REAUTH_REQUIRED);
+        assertThat(reloaded.getAccessTokenEncrypted()).isNull();
+        assertThat(reloaded.getRefreshTokenEncrypted()).isNull();
+        assertThat(reloaded.getTokenExpiresAt()).isNull();
+        assertThat(consumedAt(state)).isNotNull();
+        assertThat(connectionCount()).isEqualTo(1);
+        assertThat(connectAuditEvents()).isEmpty();
+        verify(googleOAuthClient, never()).fetchUserInfo(anyString());
+    }
+
+    @Test
     void exchangeFailureLeavesStateConsumedAndCreatesNoConnection() {
         String state = startFlow();
         when(googleOAuthClient.exchangeAuthorizationCode(eq("auth-code"), anyString()))

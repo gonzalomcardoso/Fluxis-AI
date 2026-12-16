@@ -391,6 +391,32 @@ class GmailSyncServiceIT extends PostgreSqlIntegrationTestSupport {
     }
 
     @Test
+    void disconnectFromReauthRequiredDeletesTheRecordsWithoutCallingGoogle() {
+        // Day 17 phase 3, decision 1 = B: a REAUTH_REQUIRED connection can be disconnected
+        // without authorizing again. There are no credentials, so Google is not called.
+        insertRecord(account.getId(), SUB, "kept-1", daysAgo(1));
+        gmail.rejectToken(ACCESS_TOKEN);
+        when(googleOAuthClient.refreshAccessToken(REFRESH_TOKEN))
+                .thenThrow(new GoogleOAuthException(GoogleOAuthErrorCode.INVALID_GRANT, "Google token refresh failed"));
+        syncService.syncCurrentUser();
+        assertThat(accounts.findById(account.getId()).orElseThrow().getStatus())
+                .isEqualTo(ConnectedAccountStatus.REAUTH_REQUIRED);
+        assertThat(countRows()).isEqualTo(1);
+
+        GmailDisconnectResult result = connectionService.disconnectCurrentUser();
+
+        assertThat(result).isEqualTo(GmailDisconnectResult.CREDENTIALS_ABSENT);
+        ConnectedAccount reloaded = accounts.findById(account.getId()).orElseThrow();
+        assertThat(reloaded.getStatus()).isEqualTo(ConnectedAccountStatus.REVOKED);
+        assertThat(reloaded.getRevokedAt()).isNotNull();
+        assertThat(countRows()).isZero();
+        assertThat(states.find(account.getId())).isEmpty();
+        verify(googleOAuthClient, never()).revokeToken(anyString());
+        assertThat(lastAuditDetails("GMAIL_DISCONNECT"))
+                .contains("\"result\": \"CREDENTIALS_ABSENT\"", "\"emailRecordsDeleted\": 1");
+    }
+
+    @Test
     void connectionAfterRevokedStartsEmptyEvenIfLeftoversRemain() {
         jdbc.update("""
                 UPDATE connected_accounts SET status = 'REVOKED', revoked_at = now(),

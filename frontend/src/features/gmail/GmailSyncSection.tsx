@@ -36,15 +36,19 @@ function resultMessage(result: GmailSyncResult): string {
 interface GmailSyncSectionProps {
   // Only a CONNECTED account can sync; REAUTH_REQUIRED keeps its records visible.
   canSync: boolean
+  // Called when the user starts a sync, before the request (the panel clears the OAuth
+  // callback message, decision 11 C).
+  onSyncStart?: () => void
 }
 
-export function GmailSyncSection({ canSync }: GmailSyncSectionProps) {
+export function GmailSyncSection({ canSync, onSyncStart }: GmailSyncSectionProps) {
   const status = useGmailSyncStatus(true)
   const sync = useSyncGmail()
   const [result, setResult] = useState<GmailSyncResult | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   async function handleSync() {
+    onSyncStart?.()
     setResult(null)
     setError(null)
     try {
