@@ -633,7 +633,7 @@ Day 2 (2026-12-15) and night of 2026-12-16:
 | S7. Disconnect deletes (D2-A) | 12-15 19:25:02 | OK | Started after the PO's confirmation. «Google ha confirmado la revocación del acceso»; `REVOKED` with the reduced response; sync status `204`. Q-A 0, Q-D 0 rows; Q-B `GMAIL_DISCONNECT` with `emailRecordsDeleted` 2 |
 | S8. Reconnect starts empty | 12-15 19:28:00 | OK | Before the sync: connected, 0 stored, no previous run. Then `FULL`, `processed` 5, `inserted` 5, `limitReached` true |
 | S9. Log | Container started 12-15 19:20:41 | OK | 54 lines: 2 `Gmail sync finished` lines, counts and codes only; 0 lines with `code=`, `state=`, `FilterChainProxy`, subjects, accounts, mail addresses, tokens or `Bearer`. The day 1 log was reviewed in full; of the S6 container only the sync line (`expired=5`) was kept (observation 2) |
-| D6. Daily purge | 12-16 03:29:59.244 (container clock) | OK | Ran by itself on the scheduler thread: `Gmail retention purge finished: deleted=0 retentionDays=90`. One run only; same container since 12-15 19:20:41, no restarts; 0 lines with sensitive data, 0 `ERROR` and 0 `WARN` since 03:29. `deleted=0` is expected with 90 days; actual deletion is proven by S6 and `GmailSyncServiceIT`. It ran about 0.8 s before 03:30:00 because of the Docker VM clock drift: not a defect. The night of 12-15 the PC was suspended at 03:30 UTC, so no purge ran (Spring does not catch up missed runs); the check was repeated the next night |
+| D6. Daily purge | 12-16 03:29:59.244 (container clock) | OK | Ran by itself on the scheduler thread: `Gmail retention purge finished: deleted=0 retentionDays=90`. One run only; same container since 12-15 19:20:41, no restarts; 0 lines with sensitive data, 0 `ERROR` and 0 `WARN` since 03:29. `deleted=0` is expected with 90 days; actual deletion is proven by S6 and `GmailSyncServiceIT`. It ran about 0.8 s before 03:30:00 because of the Docker VM clock drift: not a defect. On 2026-12-15 at 03:30 UTC (night of 14 to 15 December) the PC was suspended, so no purge ran (Spring does not catch up missed runs); the check was repeated the next night |
 
 **Status: all cases OK**: S1–S9, 8, 8b, paging (indirect), E1 and D6.
 
@@ -651,8 +651,9 @@ Day 2 (2026-12-15) and night of 2026-12-16:
    días». Wording only; it can only happen with DEV/TEST test values (PROD is fixed at 90).
 4. **Removing the app's grant in Google revokes the account in every environment.** The
    Google project is shared (Day 16 decision 6). Case 8 and S7 revoked the DEV test account
-   at Google; the same account is connected in TEST, where its connection is now invalid
-   although TEST still shows it as connected. Before phase 2 is tested in TEST, reconnect it
+   at Google; the same account is connected in TEST, where its connection is now invalid;
+   TEST may still show it as connected until its next call to Google (not checked). Before
+   phase 2 is tested in TEST, reconnect it
    there or use the new TEST-only account the PO will create. No test account is connected
    in PROD.
 
