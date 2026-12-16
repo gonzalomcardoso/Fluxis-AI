@@ -93,7 +93,12 @@ public class GmailOAuthController {
             exception.scopes().ifPresentOrElse(
                     scopes -> warnScopesRejected(exception.reason(), scopes),
                     () -> warnRejected(exception.reason()));
-            return redirect("error");
+            // P22: only "Google did not grant the Gmail scope" gets its own result, so the
+            // panel can tell the user to tick the Gmail checkbox. The rejection itself is
+            // unchanged; every other reason keeps the generic error.
+            return redirect(exception.reason() == GmailCallbackRejectionReason.MISSING_GRANTED_SCOPES
+                    ? "missing_scopes"
+                    : "error");
         } catch (GoogleOAuthException exception) {
             LOGGER.warn("Gmail OAuth callback rejected: reason={} errorCode={} userId={}",
                     GmailCallbackRejectionReason.GOOGLE_OAUTH_ERROR.code(), exception.getErrorCode(), userIdForLog());
@@ -171,6 +176,8 @@ public class GmailOAuthController {
                 .build();
     }
 
+    static final String GMAIL_PAGE_PATH = "/correo";
+
     private URI frontendRedirect(String result) {
         URI base = URI.create(frontendBaseUrl);
         if (!("http".equals(base.getScheme()) || "https".equals(base.getScheme()))
@@ -184,7 +191,9 @@ public class GmailOAuthController {
         if (base.getPort() >= 0) {
             builder.port(base.getPort());
         }
-        return builder.path("/dashboard")
+        // The Gmail panel lives on its own page (Day 17 phase 3, decision 5). Only the app
+        // route changes: the redirect URI registered at Google is still the backend callback.
+        return builder.path(GMAIL_PAGE_PATH)
                 .queryParam("gmail", result)
                 .build()
                 .toUri();

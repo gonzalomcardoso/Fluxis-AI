@@ -479,6 +479,14 @@ token or email.
   the warning.
 - Open items at closure (AF, 2026-12-13):
   - `missing_scopes` (observation 2): **open**, cause not known.
+    Follow-up on Day 17: the diagnostic log (Day 17, section 2.3) showed that, when it
+    fails, Google does not grant `gmail.metadata`; in the Day 17 phase 3 F8 preparation
+    (2026-12-16) the cause was the Gmail checkbox left unticked on Google's consent screen.
+    The PO decided option B (Day 17, P22): the rejection is unchanged, and the callback
+    redirects to `/correo?gmail=missing_scopes`, where the panel shows «Google no concedió
+    el permiso de Gmail. Vuelve a conectar y marca la casilla de acceso a Gmail.».
+    Implemented in DEV on `feat/day17-phase3`, uncommitted; manual cases M1 and M2 OK in
+    DEV on 2026-12-16 (Day 17, section 10.10). Whether every earlier case had the same cause is not known.
   - Own Google project for PROD (decision 6): **open**, deferred by the PO.
   - PROD folder (decision 7): **resolved** on 2026-12-13.
 - Still pending a PO decision: keeping the current PROD account (observation 4). Day 17

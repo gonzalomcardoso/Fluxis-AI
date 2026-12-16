@@ -1,6 +1,7 @@
 package com.fluxisai.gmail;
 
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -44,7 +45,9 @@ import org.springframework.test.web.servlet.MockMvc;
 class GmailOAuthControllerTest {
 
     private static final UUID USER_ID = UUID.fromString("11111111-2222-3333-4444-555555555555");
-    private static final String ERROR_REDIRECT = "http://frontend.example.test:5173/dashboard?gmail=error";
+    private static final String ERROR_REDIRECT = "http://frontend.example.test:5173/correo?gmail=error";
+    private static final String MISSING_SCOPES_REDIRECT =
+            "http://frontend.example.test:5173/correo?gmail=missing_scopes";
 
     @Autowired
     private MockMvc mockMvc;
@@ -95,7 +98,7 @@ class GmailOAuthControllerTest {
                 .andExpect(status().isFound())
                 .andExpect(header().string(
                         "Location",
-                        "http://frontend.example.test:5173/dashboard?gmail=connected"));
+                        "http://frontend.example.test:5173/correo?gmail=connected"));
 
         verify(oauthService).completeAuthorization("auth-code", "state-value");
     }
@@ -107,7 +110,7 @@ class GmailOAuthControllerTest {
                 .andExpect(status().isFound())
                 .andExpect(header().string(
                         "Location",
-                        "http://frontend.example.test:5173/dashboard?gmail=error"));
+                        "http://frontend.example.test:5173/correo?gmail=error"));
 
         verifyNoInteractions(oauthService);
     }
@@ -118,7 +121,7 @@ class GmailOAuthControllerTest {
                 .andExpect(status().isFound())
                 .andExpect(header().string(
                         "Location",
-                        "http://frontend.example.test:5173/dashboard?gmail=error"));
+                        "http://frontend.example.test:5173/correo?gmail=error"));
 
         verifyNoInteractions(oauthService);
     }
@@ -134,7 +137,7 @@ class GmailOAuthControllerTest {
                 .andExpect(status().isFound())
                 .andExpect(header().string(
                         "Location",
-                        "http://frontend.example.test:5173/dashboard?gmail=error"));
+                        "http://frontend.example.test:5173/correo?gmail=error"));
     }
 
     @Test
@@ -148,7 +151,7 @@ class GmailOAuthControllerTest {
                 .andExpect(status().isFound())
                 .andExpect(header().string(
                         "Location",
-                        "http://frontend.example.test:5173/dashboard?gmail=error"))
+                        "http://frontend.example.test:5173/correo?gmail=error"))
                 .andExpect(content().string(""));
     }
 
@@ -164,7 +167,7 @@ class GmailOAuthControllerTest {
                 .andExpect(status().isFound())
                 .andExpect(header().string(
                         "Location",
-                        "http://frontend.example.test:5173/dashboard?gmail=connected"));
+                        "http://frontend.example.test:5173/correo?gmail=connected"));
     }
 
     @Test
@@ -234,7 +237,11 @@ class GmailOAuthControllerTest {
                                 List.of(GmailOAuthScopes.EMAIL, GmailOAuthScopes.USERINFO_EMAIL,
                                         GmailOAuthScopes.OPENID))));
 
-        performCallback().andExpect(header().string("Location", ERROR_REDIRECT));
+        // P22: own result for the panel; the WARN line below is unchanged.
+        performCallback()
+                .andExpect(status().isFound())
+                .andExpect(header().string("Location", MISSING_SCOPES_REDIRECT))
+                .andExpect(content().string(""));
 
         assertSingleRejection(output, "WARN", "reason=missing_granted_scopes "
                 + "requestedScopes=openid,email,gmail.metadata "
@@ -270,7 +277,7 @@ class GmailOAuthControllerTest {
                                 List.of("person@example.test", "ya29.synthetic-access-token",
                                         "auth-code", "state-value"))));
 
-        performCallback().andExpect(header().string("Location", ERROR_REDIRECT));
+        performCallback().andExpect(header().string("Location", MISSING_SCOPES_REDIRECT));
 
         assertSingleRejection(output, "WARN", "reason=missing_granted_scopes "
                 + "requestedScopes=openid,email,gmail.metadata grantedScopes=other "
@@ -279,12 +286,27 @@ class GmailOAuthControllerTest {
     }
 
     @Test
+    void everyOtherCallbackRejectionReasonKeepsTheGenericErrorRedirect() throws Exception {
+        for (GmailCallbackRejectionReason reason : GmailCallbackRejectionReason.values()) {
+            if (reason == GmailCallbackRejectionReason.MISSING_GRANTED_SCOPES) {
+                continue;
+            }
+            doThrow(new GmailCallbackRejectedException(reason, "Synthetic rejection"))
+                    .when(oauthService).completeAuthorization("auth-code", "state-value");
+
+            performCallback()
+                    .andExpect(status().isFound())
+                    .andExpect(header().string("Location", ERROR_REDIRECT));
+        }
+    }
+
+    @Test
     void differentAccountLogsOneConflictWarning(CapturedOutput output) throws Exception {
         when(oauthService.completeAuthorization("auth-code", "state-value"))
                 .thenThrow(new ConflictException("The connected Google account cannot be replaced"));
 
         performCallback().andExpect(header().string(
-                "Location", "http://frontend.example.test:5173/dashboard?gmail=conflict"));
+                "Location", "http://frontend.example.test:5173/correo?gmail=conflict"));
 
         assertSingleRejection(output, "WARN", "reason=conflict userId=" + USER_ID);
     }

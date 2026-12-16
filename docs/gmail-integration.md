@@ -1,9 +1,11 @@
 # Gmail Integration — Days 15 and 16
 
-Status: **Day 15 complete. Day 16 (OAuth flow, status and disconnect) implemented, with
-the automated tests green and the critical reconnect test in DEV approved by the PO.
-Pending: functional acceptance by AF and closure of `feat/d16` by the PO.** Validation
-record: [day-16-gmail-oauth.md](day-16-gmail-oauth.md).
+Status: **Day 15 complete. Day 16 (OAuth flow, status and disconnect) closed on
+2026-12-14.** Validation record: [day-16-gmail-oauth.md](day-16-gmail-oauth.md). **Day 17
+(metadata sync, retention, purge; disconnect confirmation and the «Correo» page) in
+progress:** see [day-17-gmail-sync.md](day-17-gmail-sync.md), which is the current
+reference for sync, retention and disconnect behavior until this document is updated at the
+Day 17 closure.
 
 This document sets the decisions on permissions, costs, retention and risks before a
 real Gmail account is connected. The Google Cloud project, the consent screen and the
@@ -146,12 +148,12 @@ revoked separately, from the Google account or with "Desconectar" in Fluxis AI.
 - If the browser has several Google sessions open, it is easy to pick another account
   (for example, a personal one). Use a browser profile or a private window with only the
   test accounts.
-- After connecting, the email shown in the dashboard's Gmail panel must match the
+- After connecting, the email shown in the Gmail panel (page «Correo», `/correo`) must match the
   registered account. Fluxis AI identifies the account by its `sub`, not by the email: if
   another account is chosen while one is connected, the result is `409` («La cuenta de
   Google no coincide con la identidad conectada»), as decided on Day 16.
 
-### Diagnosing `403: access_denied`
+### Diagnosing connection errors (`403: access_denied` and others)
 
 Check in this order:
 
@@ -162,6 +164,8 @@ Check in this order:
 | 3 | The accounts were registered in another project | The account appears in *Test users*, but in a project other than DEV | Check that the `GOOGLE_CLIENT_ID` in `.env.dev` belongs to the project where the accounts are registered (without copying the value into evidence) |
 | 4 | The user clicked "Cancel" or denied consent | Google returns to Fluxis AI and the panel shows «No se pudo completar la autorización de Google.» | Expected behavior (case 2 of the checklist); not a configuration error |
 | 5 | Google Workspace account with third-party apps restricted | The message mentions the organization's administrator | Use a test account that is not a Workspace account, or ask the administrator for permission |
+| 6 | After connecting, the user clicks the browser «Atrás» | The browser goes back to Google's consent page. If Google sends the callback again, by itself or because the user clicks «Continuar», the panel shows «No se pudo completar la autorización de Google.» and the connection stays «Conectada» | Expected behavior (Day 17, decision 11 = A). The backend rejects the already used `state` (`reason=invalid_or_consumed_state`) and changes nothing. The message disappears on «Sincronizar ahora», on opening «Desconectar» or when the connection state changes |
+| 7 | Google did not grant the Gmail permission (the Gmail checkbox was not ticked on Google's consent screen) | Google returns to `/correo` and the panel shows «Google no concedió el permiso de Gmail. Vuelve a conectar y marca la casilla de acceso a Gmail.» (Day 17, P22; before P22 it was the generic «No se pudo completar la autorización de Google.»); nothing is connected and the status does not change; the log has `reason=missing_granted_scopes` with `missingScopes=gmail.metadata` | Connect again and tick the Gmail checkbox on Google's consent screen (Day 16, observation 2) |
 
 `Error 400: redirect_uri_mismatch` is a different error: it means the redirect URI does
 not match the registered one (see the next subsection).
@@ -346,8 +350,13 @@ This section replaces the Day 16 planning note that appears above.
 ### Implemented
 
 - OAuth endpoints: `GET /api/gmail/oauth/start` (redirects to Google with a single-use
-  `state` and PKCE) and `GET /api/gmail/oauth/callback` (redirects to the dashboard with
-  `?gmail=connected|conflict|error`).
+  `state` and PKCE) and `GET /api/gmail/oauth/callback` (redirects to the «Correo» page,
+  `/correo?gmail=connected|conflict|error|missing_scopes`; it was `/dashboard` until Day 17
+  phase 3). The redirect URI registered at Google is the backend callback and did not
+  change. `missing_scopes` (Day 17, P22) is used only when Google did not grant a required
+  scope (`reason=missing_granted_scopes`); every other rejection keeps `error`. **Deploy the
+  backend and the frontend together:** a frontend older than P22 knows only `connected`,
+  `conflict` and `error`, and shows no message for `missing_scopes`.
 - Scope check: the connection is rejected if Google does not grant `openid`, `email` and
   `gmail.metadata`. The alias `https://www.googleapis.com/auth/userinfo.email` is
   normalized to `email`.
@@ -364,6 +373,12 @@ This section replaces the Day 16 planning note that appears above.
   | `REMOTE_REVOCATION_UNCONFIRMED` | Google did not answer or returned an error | **Yes** |
   | `CREDENTIAL_READ_ERROR` | The tokens could not be decrypted to revoke them | **Yes** |
 
+- Day 17 phase 3: «Desconectar» opens a confirmation dialog. It checks the status when it
+  opens and again just before sending the `DELETE`, which is sent only if the status and
+  the identity (`accountEmail`, `connectedAt`) did not change. A `REAUTH_REQUIRED`
+  connection can also be disconnected: there are no credentials, so Google is not called
+  (`CREDENTIALS_ABSENT`), the local data is deleted and the UI explains how to remove the
+  grant by hand. Details: [day-17-gmail-sync.md, section 10](day-17-gmail-sync.md).
 - Every disconnect creates an event in `audit_events` (`event_type = GMAIL_DISCONNECT`,
   `entity_type = GMAIL`, `details.result = <result>`). If the local cleanup fails,
   `action = DISCONNECT_FAILED` is recorded and the endpoint returns an error.
