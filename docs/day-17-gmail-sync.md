@@ -1,9 +1,10 @@
 # Day 17 — Gmail metadata synchronization
 
-**Status:** Phase 1 merged into `dev` (PR #28). Phase 2 implemented by AD on
-`feat/day17-phase2` (2026-12-14) after the PO approved D1–D7 and E1; **V18 is not applied in
-any environment** and waits for a separate PO authorization (section 9). Functional
-approval belongs to AF and the PO.
+**Status:** Phase 1 merged into `dev` (PR #28). Phase 2 implemented by AD after the PO
+approved D1–D7 and E1, committed as `abd6fe0` on `feat/day17-phase2`, and **tested in DEV by
+AT on 2026-12-14, 2026-12-15 and 2026-12-16: all cases OK** (section 9.6). V18 is applied in
+DEV only (2026-12-14 17:03:43 UTC, PO authorization); TEST and PROD wait for their own
+authorization. Functional approval belongs to AF and the PO.
 
 Scope (roadmap, Day 17): paginated metadata sync, no duplicates, retention policy;
 `email_records` populated without importing the whole mailbox. No bodies, no attachments,
@@ -14,7 +15,7 @@ no new scopes (`gmail.metadata` only).
 | Phase | Content | Status |
 |---|---|---|
 | 1 | Connect audit event; reduced `REVOKED` response; proposals for identity, uniqueness, disconnection, retention and V18 | Delivered, see sections 2–5 |
-| 2 | `email_records` persistence, paginated sync, V18 script, token refresh, minimal sync UI, tests; case 8 (`REAUTH_REQUIRED`) moved here by AF | Implemented, automated tests green; V18 not applied; AT cases in section 9.6 |
+| 2 | `email_records` persistence, paginated sync, V18 script, token refresh, minimal sync UI, tests; case 8 (`REAUTH_REQUIRED`) moved here by AF | Implemented (`abd6fe0`), automated tests green; V18 applied in DEV only; AT cases in DEV all OK (section 9.6) |
 | 3 | Disconnect confirmation (reloads the status when it opens: a second tab can show a revoked connection as connected, DEV 2026-12-11 13:13:46), OAuth history regression test, panel location proposal, sync audit proposal, PROD observations, docs and checklist | Not started |
 
 ## 2. Priority tasks of 8 December (done)
@@ -399,9 +400,10 @@ hand; D4 sender and subject never in logs, audit or evidence.
 
 ## 9. Phase 2 (implemented 2026-12-14)
 
-Branch `feat/day17-phase2`. No environment operation and no git by AD. **V18 is not applied
-anywhere**; building a backend image from this branch applies it on startup (see the warning
-in the V18 document).
+Branch `feat/day17-phase2`, commit `abd6fe0`. No environment operation and no git by AD.
+**V18 is applied in DEV only** (2026-12-14 17:03:43 UTC, run by the PO); building a backend
+image from this branch applies it on startup in any other environment (see the warning in
+the V18 document).
 
 ### 9.1 API
 
@@ -489,7 +491,7 @@ Gmail sync finished: result=SUCCEEDED mode=FULL processed=… inserted=… dupli
 | `GmailSyncControllerTest`, `GmailHeaderValuesTest`, `GmailSyncPropertiesTest` | API, CSRF, `409` codes; header parsing and truncation; limits (max 500) |
 | Frontend | Vitest 49/49 (9 new: sync section and panel), ESLint, `tsc` and build OK |
 
-### 9.6 AT cases in DEV (after the PO authorizes V18 in DEV and rebuilds `env-dev`)
+### 9.6 AT cases in DEV (all OK; results at the end of this section)
 
 Sequence agreed by the PO on 2026-12-14 for a manual run with low limits.
 
@@ -550,7 +552,8 @@ Notes:
 2. **D6 (daily purge):** no manual case; it is covered by the automated tests. If DEV stays
    on overnight, AT checks the log for one line
    `Gmail retention purge finished: deleted=… retentionDays=…` after 03:30 UTC (04:30 CET).
-   Do not force a purge or change the schedule for this check.
+   Do not force a purge or change the schedule for this check. The host must stay awake at
+   that time: a missed run is not caught up. (Checked on 2026-12-16, see the results.)
 3. **Choosing the message for S4:** Fluxis does not list messages, and the evidence never
    carries a subject, a sender or a message id. AT identifies the message by its position
    in the Gmail inbox (for example "the most recent message that existed before S1"); the
@@ -563,8 +566,12 @@ read-only transaction, for example saved as `q-sync.sql`:
 Get-Content q-sync.sql -Encoding UTF8 | docker exec -i postgres-dev sh -c 'psql -X -v ON_ERROR_STOP=1 -U $POSTGRES_USER -d $POSTGRES_DB -f -'
 ```
 
-The command has no double quotes on purpose: Windows PowerShell 5.1 drops them when it
-passes arguments to `docker`. The read-only setting is therefore the first line of the file.
+The command has no double quotes and no `-c` on purpose: Windows PowerShell 5.1 drops the
+inner double quotes when it passes arguments to `docker`, so a form such as
+`-c "SET default_transaction_read_only = on;"` reaches `psql` as `SET` alone and fails with
+`syntax error at end of input` (seen on 2026-12-14; nothing runs). The read-only setting is
+therefore the first line of the file. Keep the file ASCII only: PowerShell 5.1 can mangle
+other characters in the pipe.
 
 ```sql
 SET default_transaction_read_only = on;
@@ -590,6 +597,64 @@ SELECT left(connected_account_id::text, 4) || '...' AS connection, status, last_
        last_limit_reached, last_error_code, finished_at
 FROM gmail_sync_states;
 ```
+
+#### Results (AT, DEV, 2026-12-14 to 2026-12-16)
+
+Run on `feat/day17-phase2` with V18 applied (`18 | t`) and the test limits active in the
+container: cap 5, page 2, retention 90 days (1 day during S6 only). One DEV test account
+connected; 10 test messages sent by AT from the send-only account with the PO's
+authorization (last at 17:29 UTC on day 1), plus one sent by the PO in S4 and two by AT
+before S7. Evidence is masked: times, counts, statuses and codes only. Queries Q-A to Q-D
+run by the PO, read-only. All times UTC.
+
+Day 1 (2026-12-14):
+
+| Case | Time | Result | Evidence |
+|---|---|---|---|
+| S1 + S2. First sync and cap | 17:35:05 | OK | Panel: 5 new messages and the cap message. `FULL`, `processed` 5, `inserted` 5, `limitReached` true. Q-A: 5 rows |
+| Paging (page size 2) | 17:35:05 | OK, indirect | `processed` 5 with `GMAIL_SYNC_PAGE_SIZE=2` (note 1, observation 1) |
+| S3. No duplicates | 17:35:24 | OK | 0 new; `INCREMENTAL`, all counts 0. Q-A 5; Q-C 0 |
+| S4. Incremental | 17:40:25 | OK | 1 new; `inserted` 1, `deleted` 1 (stored message permanently deleted in Gmail); stored 5 |
+| S5. Concurrency | 17:40:42 | OK | Two simultaneous `POST /api/gmail/sync` from the page (session and CSRF): `200 SUCCEEDED` and `409 SYNC_IN_PROGRESS`; one log line and one `GMAIL_SYNC` event. Two tabs by hand cannot overlap (a run takes under half a second); the panel text for `409` is covered by Vitest (`GmailSyncSection.test.tsx`) |
+| 8. `REAUTH_REQUIRED` | 17:49:37 | OK | After the PO removed the Google grant: reauthorization message; panel «Reautorización necesaria», only «Reautorizar Google», no sync button; stored 5. Run `FAILED` / `REAUTH_REQUIRED`; connection `REAUTH_REQUIRED` with identity and scopes cleared in the response |
+| 8b. Reauthorize | 17:51:19 and 17:51:42 | OK | `GMAIL_CONNECT` `REAUTHORIZED` (`previousStatus` `REAUTH_REQUIRED`, `refreshTokenStored` true); sync `INCREMENTAL` `SUCCEEDED`; stored 5 kept. Q-D `SUCCEEDED` / `INCREMENTAL`. A first attempt from another tab never reached the DEV backend (no callback, status unchanged); the second, from the DEV tab, worked. Not a defect: accepted callbacks are not logged, only rejections |
+| Log, partial S9 | Day 1 | OK | 6 `Gmail sync finished` lines, counts and codes only; 0 lines with `code=`, `state=`, `FilterChainProxy`, subjects, accounts or tokens |
+| E1. Audit | Day 1 | OK | 6 `GMAIL_SYNC` events with mode, result, counts and `errorCode` only; no subject, sender or message id |
+
+End of day 1, Q-A to Q-D: 1 connection with 5 records; Q-B matched the cases one by one;
+Q-C 0; Q-D `SUCCEEDED` / `INCREMENTAL`.
+
+Day 2 (2026-12-15) and night of 2026-12-16:
+
+| Case | Time | Result | Evidence |
+|---|---|---|---|
+| S6. Retention (1 day) | 12-15 19:17:14 | OK | `expired` 5; stored 0 (panel, log and Q-B). After restoring 90 days, the expired messages do not come back (`INCREMENTAL` run) |
+| S7 preparation | 12-15 19:23:10 | OK | 2 new messages; `inserted` 2 |
+| S7. Disconnect deletes (D2-A) | 12-15 19:25:02 | OK | Started after the PO's confirmation. «Google ha confirmado la revocación del acceso»; `REVOKED` with the reduced response; sync status `204`. Q-A 0, Q-D 0 rows; Q-B `GMAIL_DISCONNECT` with `emailRecordsDeleted` 2 |
+| S8. Reconnect starts empty | 12-15 19:28:00 | OK | Before the sync: connected, 0 stored, no previous run. Then `FULL`, `processed` 5, `inserted` 5, `limitReached` true |
+| S9. Log | Container started 12-15 19:20:41 | OK | 54 lines: 2 `Gmail sync finished` lines, counts and codes only; 0 lines with `code=`, `state=`, `FilterChainProxy`, subjects, accounts, mail addresses, tokens or `Bearer`. The day 1 log was reviewed in full; of the S6 container only the sync line (`expired=5`) was kept (observation 2) |
+| D6. Daily purge | 12-16 03:29:59.244 (container clock) | OK | Ran by itself on the scheduler thread: `Gmail retention purge finished: deleted=0 retentionDays=90`. One run only; same container since 12-15 19:20:41, no restarts; 0 lines with sensitive data, 0 `ERROR` and 0 `WARN` since 03:29. `deleted=0` is expected with 90 days; actual deletion is proven by S6 and `GmailSyncServiceIT`. It ran about 0.8 s before 03:30:00 because of the Docker VM clock drift: not a defect. The night of 12-15 the PC was suspended at 03:30 UTC, so no purge ran (Spring does not catch up missed runs); the check was repeated the next night |
+
+**Status: all cases OK**: S1–S9, 8, 8b, paging (indirect), E1 and D6.
+
+**Observations:**
+
+1. **Paging has indirect evidence only.** Fluxis logs one line per run, so pages of 2 are
+   not visible in DEV; the evidence is `processed` 5 with page size 2, and
+   `GmailSyncServiceIT` covers the page size. Making it visible would need a backend change
+   (PO decision).
+2. **Recreating `env-dev` ends the Fluxis session and drops the previous container's log.**
+   The session lives in the backend, so the user must log in again after every recreation
+   (for example S6, and restoring 90 days). `docker logs` only shows the current container:
+   copy the masked lines needed as evidence before a recreation.
+3. **For AF: «últimos 1 días».** With a 1-day window the panel reads «de los últimos 1
+   días». Wording only; it can only happen with DEV/TEST test values (PROD is fixed at 90).
+4. **Removing the app's grant in Google revokes the account in every environment.** The
+   Google project is shared (Day 16 decision 6). Case 8 and S7 revoked the DEV test account
+   at Google; the same account is connected in TEST, where its connection is now invalid
+   although TEST still shows it as connected. Before phase 2 is tested in TEST, reconnect it
+   there or use the new TEST-only account the PO will create. No test account is connected
+   in PROD.
 
 ### 9.7 Files
 
