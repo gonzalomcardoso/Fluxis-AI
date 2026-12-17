@@ -11,6 +11,10 @@ export interface ResponseSchema<T> {
     | { success: false; error: { issues: readonly unknown[] } }
 }
 
+export function apiUrl(path: string): string {
+  return `${apiBaseUrl}${path.startsWith('/') ? path : `/${path}`}`
+}
+
 interface CsrfTokenResponse {
   token: string
   headerName: string
@@ -69,7 +73,7 @@ export async function apiRequest<T = unknown>(
 
   let response: Response
   try {
-    response = await fetch(`${apiBaseUrl}${path}`, {
+    response = await fetch(apiUrl(path), {
       ...init,
       credentials: 'include',
       headers,

@@ -120,12 +120,43 @@ public class ConnectedAccount {
         this.revokedAt = null;
     }
 
+    /**
+     * Links a different Google identity to this row. Only allowed after an
+     * explicit disconnection, so a connected or reauthorization-pending
+     * account can never be replaced silently.
+     */
+    public void replaceRevokedIdentity(String providerAccountId) {
+        if (this.status != ConnectedAccountStatus.REVOKED) {
+            throw new IllegalStateException("Only a revoked connection can be linked to a different Google identity");
+        }
+        if (providerAccountId == null || providerAccountId.isBlank()) {
+            throw new IllegalArgumentException("Google account identity is required");
+        }
+        this.providerAccountId = providerAccountId;
+    }
+
     public void revoke() {
         this.status = ConnectedAccountStatus.REVOKED;
         this.accessTokenEncrypted = null;
         this.refreshTokenEncrypted = null;
         this.tokenExpiresAt = null;
         this.revokedAt = OffsetDateTime.now(ZoneOffset.UTC);
+    }
+
+    /**
+     * Prepared for Day 17 token refresh: when Google rejects the refresh token
+     * (for example {@code invalid_grant}), the connection keeps its identity
+     * but drops unusable credentials until the user authorizes again.
+     */
+    public void requireReauthorization() {
+        if (this.status != ConnectedAccountStatus.CONNECTED) {
+            return;
+        }
+        this.status = ConnectedAccountStatus.REAUTH_REQUIRED;
+        this.accessTokenEncrypted = null;
+        this.refreshTokenEncrypted = null;
+        this.tokenExpiresAt = null;
+        this.revokedAt = null;
     }
 
     @PrePersist

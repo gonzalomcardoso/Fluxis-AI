@@ -39,6 +39,7 @@ proposing or executing an operational change.
 - [Day 12 - Subscriptions](day-12-subscriptions.md)
 - [Day 13 - Tasks and Audit](day-13-tasks-and-audit.md)
 - [Day 14 - Dashboard](day-14-dashboard.md)
+- [Day 16 - Gmail OAuth (validation record)](day-16-gmail-oauth.md)
 - [Option A Test Data](test-data-option-a.md)
 - [Option B API Test Data](test-data-option-b.md)
 - [Option C Demo Data](test-data-option-c.md)
