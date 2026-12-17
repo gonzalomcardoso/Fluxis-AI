@@ -1,8 +1,11 @@
 package com.fluxisai.gmail;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
+import com.fluxisai.audit.AuditEventService;
 import com.fluxisai.common.error.ConflictException;
 import com.fluxisai.common.security.CurrentUser;
 
@@ -11,7 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Owns Gmail connection metadata and keeps OAuth credentials encrypted.
- * HTTP OAuth endpoints are intentionally added in the next integration step.
+ * The HTTP OAuth flow lives in {@link GmailOAuthService} and {@link GmailOAuthController}.
  */
 @Service
 public class ConnectedAccountService {
@@ -19,14 +22,20 @@ public class ConnectedAccountService {
     private final ConnectedAccountRepository accounts;
     private final TokenEncryptionService encryption;
     private final CurrentUser currentUser;
+    private final AuditEventService audit;
+    private final GmailSyncDataCleaner syncData;
 
     public ConnectedAccountService(
             ConnectedAccountRepository accounts,
             TokenEncryptionService encryption,
-            CurrentUser currentUser) {
+            CurrentUser currentUser,
+            AuditEventService audit,
+            GmailSyncDataCleaner syncData) {
         this.accounts = accounts;
         this.encryption = encryption;
         this.currentUser = currentUser;
+        this.audit = audit;
+        this.syncData = syncData;
     }
 
     @Transactional
@@ -36,7 +45,12 @@ public class ConnectedAccountService {
                 .findByUserIdAndProvider(userId, ConnectedAccountProvider.GOOGLE)
                 .orElse(null);
 
-        if (account != null && !account.getProviderAccountId().equals(connection.providerAccountId())) {
+        ConnectedAccountStatus previousStatus = account == null ? null : account.getStatus();
+        boolean identityChanged = account != null
+                && !account.getProviderAccountId().equals(connection.providerAccountId());
+        // A different Google identity is accepted only after an explicit
+        // disconnection (REVOKED). CONNECTED and REAUTH_REQUIRED keep rejecting it.
+        if (identityChanged && account.getStatus() != ConnectedAccountStatus.REVOKED) {
             throw new ConflictException("The connected Google account cannot be replaced by a different identity");
         }
 
@@ -45,7 +59,7 @@ public class ConnectedAccountService {
         String encryptedRefreshToken;
         if (connection.refreshToken() != null && !connection.refreshToken().isBlank()) {
             encryptedRefreshToken = encryption.encrypt(connection.refreshToken(), associatedData);
-        } else if (account != null && account.getRefreshTokenEncrypted() != null) {
+        } else if (account != null && !identityChanged && account.getRefreshTokenEncrypted() != null) {
             String previousRefreshToken = encryption.decrypt(
                     account.getRefreshTokenEncrypted(),
                     account.getEncryptionKeyVersion(),
@@ -67,6 +81,9 @@ public class ConnectedAccountService {
                     connection.grantedScopes(),
                     encryption.keyVersion());
         } else {
+            if (identityChanged) {
+                account.replaceRevokedIdentity(connection.providerAccountId());
+            }
             account.updateConnection(
                     connection.accountEmail(),
                     encryptedAccessToken,
@@ -76,7 +93,36 @@ public class ConnectedAccountService {
                     encryption.keyVersion());
         }
 
-        return ConnectedAccountResponse.from(accounts.save(account));
+        // D2-A: a connection made after REVOKED always starts empty, even if deleting the
+        // records at disconnect time failed. Same transaction as the save.
+        if (previousStatus == ConnectedAccountStatus.REVOKED) {
+            syncData.deleteForConnection(account.getId());
+        }
+
+        ConnectedAccount saved = accounts.save(account);
+        // Same transaction as the save: the event exists only if the connection does.
+        audit.record("GMAIL_CONNECT", "GMAIL", saved.getId(), "CONNECT", connectDetails(
+                GmailConnectType.of(previousStatus, identityChanged),
+                previousStatus,
+                saved.getGrantedScopes(),
+                saved.getRefreshTokenEncrypted() != null));
+        return ConnectedAccountResponse.from(saved);
+    }
+
+    /**
+     * Audit details for a successful connection. Functional facts only: never the
+     * email address, the Google {@code sub} or any credential.
+     */
+    private static Map<String, Object> connectDetails(
+            GmailConnectType type,
+            ConnectedAccountStatus previousStatus,
+            List<String> grantedScopes,
+            boolean refreshTokenStored) {
+        return Map.of(
+                "connection", type.name(),
+                "previousStatus", previousStatus == null ? "NONE" : previousStatus.name(),
+                "grantedScopes", List.copyOf(grantedScopes),
+                "refreshTokenStored", refreshTokenStored);
     }
 
     @Transactional(readOnly = true)
@@ -98,12 +144,35 @@ public class ConnectedAccountService {
                 .map(this::decrypt);
     }
 
+    /** Id of the current user's connection, whatever its status. */
+    @Transactional(readOnly = true)
+    public Optional<UUID> currentUserConnectionId() {
+        return accounts
+                .findByUserIdAndProvider(currentUser.id(), ConnectedAccountProvider.GOOGLE)
+                .map(ConnectedAccount::getId);
+    }
+
     @Transactional
     public void disconnectCurrentUser() {
         accounts
                 .findByUserIdAndProvider(currentUser.id(), ConnectedAccountProvider.GOOGLE)
                 .ifPresent(account -> {
                     account.revoke();
+                    accounts.save(account);
+                });
+    }
+
+    /**
+     * Keeps the Google identity, clears the credentials and leaves the UI showing
+     * "Reautorizar Google". The token refresh of the sync does the same on
+     * {@code invalid_grant} (see {@link GmailAccessTokenService}).
+     */
+    @Transactional
+    public void requireReauthorizationForCurrentUser() {
+        accounts
+                .findByUserIdAndProvider(currentUser.id(), ConnectedAccountProvider.GOOGLE)
+                .ifPresent(account -> {
+                    account.requireReauthorization();
                     accounts.save(account);
                 });
     }
@@ -130,7 +199,7 @@ public class ConnectedAccountService {
                 account.getGrantedScopes());
     }
 
-    private static String associatedData(UUID userId, String providerAccountId) {
+    static String associatedData(UUID userId, String providerAccountId) {
         return "fluxis:gmail-oauth:" + userId + ":" + providerAccountId;
     }
 }
