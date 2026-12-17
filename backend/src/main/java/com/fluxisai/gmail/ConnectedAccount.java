@@ -120,64 +120,12 @@ public class ConnectedAccount {
         this.revokedAt = null;
     }
 
-    /**
-     * Links a different Google identity to this row. Only allowed after an
-     * explicit disconnection, so a connected or reauthorization-pending
-     * account can never be replaced silently.
-     */
-    public void replaceRevokedIdentity(String providerAccountId) {
-        if (this.status != ConnectedAccountStatus.REVOKED) {
-            throw new IllegalStateException("Only a revoked connection can be linked to a different Google identity");
-        }
-        if (providerAccountId == null || providerAccountId.isBlank()) {
-            throw new IllegalArgumentException("Google account identity is required");
-        }
-        this.providerAccountId = providerAccountId;
-    }
-
-    /**
-     * Stores the result of a token refresh. A refresh response without a refresh token
-     * keeps the stored one: an absent value never overwrites a valid one.
-     */
-    public void refreshTokens(
-            String accessTokenEncrypted,
-            String refreshTokenEncrypted,
-            OffsetDateTime tokenExpiresAt,
-            int encryptionKeyVersion) {
-        if (this.status != ConnectedAccountStatus.CONNECTED) {
-            throw new IllegalStateException("Only a connected account can store refreshed tokens");
-        }
-        if (accessTokenEncrypted == null || refreshTokenEncrypted == null) {
-            throw new IllegalArgumentException("Refreshed credentials are required");
-        }
-        this.accessTokenEncrypted = accessTokenEncrypted;
-        this.refreshTokenEncrypted = refreshTokenEncrypted;
-        this.tokenExpiresAt = tokenExpiresAt;
-        this.encryptionKeyVersion = encryptionKeyVersion;
-    }
-
     public void revoke() {
         this.status = ConnectedAccountStatus.REVOKED;
         this.accessTokenEncrypted = null;
         this.refreshTokenEncrypted = null;
         this.tokenExpiresAt = null;
         this.revokedAt = OffsetDateTime.now(ZoneOffset.UTC);
-    }
-
-    /**
-     * Called by the token refresh when Google rejects the refresh token
-     * ({@code invalid_grant}): the connection keeps its identity but drops
-     * unusable credentials until the user authorizes again.
-     */
-    public void requireReauthorization() {
-        if (this.status != ConnectedAccountStatus.CONNECTED) {
-            return;
-        }
-        this.status = ConnectedAccountStatus.REAUTH_REQUIRED;
-        this.accessTokenEncrypted = null;
-        this.refreshTokenEncrypted = null;
-        this.tokenExpiresAt = null;
-        this.revokedAt = null;
     }
 
     @PrePersist
