@@ -69,8 +69,7 @@ public class SecurityConfiguration {
                             .anyRequest().permitAll();
                 })
                 .exceptionHandling(exceptions -> exceptions
-                        .authenticationEntryPoint(new org.springframework.security.web.authentication.HttpStatusEntryPoint(
-                                org.springframework.http.HttpStatus.UNAUTHORIZED)))
+                        .authenticationEntryPoint(new LoggingAuthenticationEntryPoint()))
                 .logout(logout -> logout
                         .logoutUrl("/api/auth/logout")
                         .logoutSuccessHandler((request, response, authentication) ->

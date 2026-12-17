@@ -50,6 +50,9 @@ docker-data/
 pgdata/
 *.log
 
+# ---- Local test evidence (may contain personal data) ----
+docs/local-evidence/
+
 # ---- IDEs and operating system ----
 .continue/
 .idea/
@@ -61,3 +64,7 @@ Thumbs.db
 # Local AI agent tooling
 .xgrok/
 AGENTS.md
+
+# Ignore local wrapper changes
+backend/mvnw
+backend/mvnw.cmd
