@@ -77,7 +77,6 @@ Required checks:
 - Build and start the local PROD simulation and confirm health on port `8085`.
 - Confirm Flyway migrations and schema state.
 - Confirm public registration and synthetic seeders are disabled.
-- Confirm the API documentation is disabled: `/v3/api-docs`, `/swagger-ui.html` and `/swagger-ui/index.html` return `404` on port `8085`.
 - Verify CSRF protection is bound to the server-side session.
 - Verify session-cookie security settings for the deployment context.
 - Verify the running backend image and container are current; inspect `/app/app.jar` for the expected controllers and Flyway migrations when an outdated image is suspected.

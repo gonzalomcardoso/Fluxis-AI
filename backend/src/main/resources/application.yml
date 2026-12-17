@@ -45,14 +45,5 @@ app:
     oauth:
       client-id: ${GOOGLE_CLIENT_ID:}
       client-secret: ${GOOGLE_CLIENT_SECRET:}
-      redirect-uri: ${GOOGLE_REDIRECT_URI:http://localhost:8080/api/gmail/oauth/callback}
+      redirect-uri: ${GOOGLE_REDIRECT_URI:http://localhost:8080/api/oauth/google/callback}
       scopes: ${GOOGLE_OAUTH_SCOPES:openid,email,https://www.googleapis.com/auth/gmail.metadata}
-    # Metadata sync (Day 17, PO decisions D3, D5, D6). Max 500 messages per run.
-    sync:
-      max-messages-per-run: ${GMAIL_SYNC_MAX_MESSAGES_PER_RUN:200}
-      page-size: 100
-      retention-days: 90
-    # Daily local purge of expired metadata (D6). Never calls Google. Cron in UTC.
-    retention-purge:
-      enabled: true
-      cron: "0 30 3 * * *"

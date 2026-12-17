@@ -1,9 +1,0 @@
-package com.fluxisai.gmail;
-
-public enum GmailDisconnectResult {
-    REMOTE_REVOCATION_CONFIRMED,
-    TOKEN_ALREADY_REVOKED,
-    REMOTE_REVOCATION_UNCONFIRMED,
-    CREDENTIALS_ABSENT,
-    CREDENTIAL_READ_ERROR
-}

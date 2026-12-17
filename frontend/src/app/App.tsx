@@ -16,7 +16,6 @@ import { ProposalsPage } from '@/features/proposals/ProposalsPage'
 import { SubscriptionsPage } from '@/features/subscriptions/SubscriptionsPage'
 import { TasksPage } from '@/features/tasks/TasksPage'
 import { DashboardPage } from '@/features/dashboard/DashboardPage'
-import { GmailPage } from '@/features/gmail/GmailPage'
 import { es } from '@/i18n/es'
 
 const queryClient = new QueryClient({
@@ -82,7 +81,6 @@ function AppRoutes() {
         <Route path="propuestas" element={<ProposalsPage />} />
         <Route path="suscripciones" element={<SubscriptionsPage />} />
         <Route path="tareas" element={<TasksPage />} />
-        <Route path="correo" element={<GmailPage />} />
         <Route path="*" element={<NotFoundPage />} />
       </Route>
     </Routes>
